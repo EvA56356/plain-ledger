@@ -43,7 +43,8 @@ public class LocalOcrTest {
   AutoBillDrafts.Offer second=AutoBillDrafts.offer(c,1234,"微信","本地 OCR",false);
   assertNotNull(first);assertFalse(second.fresh);assertEquals(first.draft.getString("id"),second.draft.getString("id"));
   c.getSharedPreferences("auto_bill",0).edit().remove("draft").commit();
-  assertNull(AutoBillDrafts.offer(c,1234,"微信","支付通知",false));
+  AutoBillDrafts.Offer softDup=AutoBillDrafts.offer(c,1234,"微信","支付通知",false);
+  assertNotNull(softDup);assertTrue(softDup.draft.optBoolean("possibleDuplicate"));
   assertNotNull(AutoBillDrafts.offer(c,999,"微信","支付通知",false));
   c.getSharedPreferences("auto_bill",0).edit().clear().commit();
  }

@@ -16,7 +16,7 @@ android {
  namespace 'cn.plainledger'
  compileSdk 35
  defaultConfig { applicationId appId; minSdk 26; targetSdk 35; versionCode code; versionName appVersion; testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner' }
- sourceSets { main { manifest.srcFile generated; java.srcDirs = ['android/src']; res.srcDirs = ['android/res']; assets.srcDirs = ['web'] } }
+ sourceSets { main { manifest.srcFile generated; java.srcDirs = ['android/src']; res.srcDirs = ['android/res']; assets.srcDirs = ['web', 'android/assets'] } }
  compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
  signingConfigs {
   development { storeFile file('local-debug.keystore'); storePassword 'android'; keyAlias 'plainledger'; keyPassword 'android' }

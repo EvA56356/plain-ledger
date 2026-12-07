@@ -1,0 +1,438 @@
+{
+ "com.tencent.mm": {
+  "equals": {
+   "com.tencent.mm.plugin.webview.ui.tools.WebviewMpUI": {
+    "pageType": 201
+   },
+   "com.tencent.mm.plugin.mall.ui.MallWalletUI": {
+    "pageType": 201
+   },
+   "com.tencent.mm.plugin.webview.ui.tools.WebViewUI": {
+    "pageType": 201
+   },
+   "com.tencent.mm.plugin.webview.ui.tools.MMWebViewUI": {
+    "pageType": 201
+   },
+   "com.tencent.mm.framework.app.UIPageFragmentActivity": {
+    "pageType": 202
+   },
+   "com.tencent.mm.plugin.wallet_core.ui.WalletOrderInfoNewUI": {
+    "pageType": 202
+   },
+   "com.tencent.mm.plugin.wallet_index.ui.WalletBrandUI": {
+    "pageType": 202
+   },
+   "com.tencent.mm.ui.conversation.OpenImKefuServiceConversationUI": {
+    "pageType": 202
+   },
+   "com.tencent.mm.plugin.lite.ui.WxaLiteAppTransparentLiteUI": {
+    "pageType": 202
+   },
+   "com.tencent.mm.plugin.wallet_index.ui.OrderHandlerUI": {
+    "pageType": 202,
+    "skipCount": 1,
+    "diffTime": 200
+   },
+   "com.tencent.mm.plugin.remittance.ui.RemittanceDetailUI": {
+    "pageType": 203
+   },
+   "com.tencent.mm.plugin.collect.ui.CollectMainUI": {
+    "pageType": 204
+   },
+   "com.tencent.mm.plugin.collect.ui.WalletCollectQrCodeUI": {
+    "pageType": 204
+   },
+   "com.tencent.mm.plugin.aa.ui.PaylistAAUI": {
+    "pageType": 206
+   },
+   "com.tencent.mm.ui.LauncherUI": {
+    "paySource": 2,
+    "pageType": 207
+   },
+   "com.tencent.mm.ui.chatting.ChattingUI": {
+    "paySource": 2,
+    "pageType": 207
+   },
+   "com.tencent.mm.plugin.wallet.balance.ui.lqt.WalletLqtSaveFetchFinishUI": {
+    "pageType": 251
+   },
+   "com.tencent.mm.plugin.wallet.balance.ui.lqt.WalletLqtSaveFetchFinishProgressNewUI": {
+    "pageType": 252
+   },
+   "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyDetailUI": {
+    "pageType": 253
+   },
+   "com.tencent.mm.plugin.luckymoney.ui.LuckyMoneyBeforeDetailUI": {
+    "pageType": 253
+   },
+   "com.tencent.mm.ui.widget.dialog.i": {
+    "pageType": -1
+   }
+  },
+  "startsWith": [
+   {
+    "content": "com.tencent.mm.plugin.appbrand.ui.AppBrandUI",
+    "pageType": 205
+   },
+   {
+    "content": "com.tencent.mm.plugin.appbrand.ui.AppBrandPluginUI",
+    "pageType": 0,
+    "assignPay": 1,
+    "paySource": 2
+   }
+  ],
+  "pattern": [
+   {
+    "content": "^[A-Za-z0-9]+\\.[A-Za-z0-9]+$",
+    "pageType": -1
+   }
+  ],
+  "isResetPaySource": true
+ },
+ "com.eg.android.AlipayGphone": {
+  "equals": {
+   "com.alipay.mobile.nebulax.integration.mpaas.activity.NebulaActivity$Main": {
+    "pageType": 101
+   },
+   "com.alipay.android.msp.ui.views.MspContainerActivity": {
+    "pageType": 102
+   },
+   "com.alipay.android.msp.ui.views.MspUniRenderActivity": {
+    "pageType": 102
+   },
+   "com.alipay.mobile.nebulax.xriver.activity.XRiverActivity": {
+    "pageType": 103
+   },
+   "com.alipay.mobile.payee.ui.PayeeQRNewActivity": {
+    "pageType": 104
+   },
+   "com.alipay.mobile.payee.ui.PayeeQRActivity": {
+    "pageType": 104
+   },
+   "com.alipay.android.phone.businesscommon.ucdp.nfc.activity.NResPageActivity": {
+    "pageType": 106
+   }
+  },
+  "startsWith": [
+   {
+    "content": "com.alipay.mobile.nebulax.xriver.activity.XRiverActivity$XRiverLite",
+    "pageType": 105
+   },
+   {
+    "content": "com.alipay.mobile.nebulax.xriver.activity.XRiverTransActivity$Main",
+    "pageType": 105
+   }
+  ],
+  "pattern": null,
+  "skipKey": "alipaySkip"
+ },
+ "com.taobao.taobao": {
+  "equals": {
+   "com.alipay.android.msp.ui.views.MspContainerActivity": {
+    "currPageType": 501,
+    "varyPageType": 301,
+    "pageType": 301,
+    "assignPay": 3,
+    "paySource": 1
+   },
+   "com.taobao.android.sku.widget.SkuDialogFragment": {
+    "pageType": -1
+   }
+  },
+  "startsWith": [
+   {
+    "content": "com.taobao.",
+    "currPageType": 501,
+    "varyPageType": -1,
+    "pageType": 551,
+    "paySource": 1
+   },
+   {
+    "content": "com.taobao.",
+    "currPageType": 301,
+    "varyPageType": -1,
+    "pageType": 351,
+    "assignPay": 1,
+    "paySource": 0
+   },
+   {
+    "content": "com.alibaba.",
+    "currPageType": 301,
+    "varyPageType": -1,
+    "pageType": 351,
+    "assignPay": 1,
+    "paySource": 0
+   }
+  ],
+  "pattern": null,
+  "isResetPaySource": true,
+  "skipKey": "alipaySkip"
+ },
+ "com.tmall.wireless": {
+  "equals": {
+   "com.alipay.android.msp.ui.views.MspContainerActivity": {
+    "pageType": 401
+   }
+  },
+  "startsWith": [
+   {
+    "content": "com.tmall.wireless.",
+    "currPageType": 401,
+    "varyPageType": 0,
+    "pageType": 451
+   }
+  ],
+  "pattern": null,
+  "skipKey": "alipaySkip"
+ },
+ "com.unionpay": {
+  "equals": {
+   "com.unionpay.activity.payment.UPActivityPaymentQrCodeIn": {
+    "pageType": 502
+   },
+   "com.unionpay.cordova.UPActivityCordovaWeb": {
+    "pageType": 503
+   },
+   "com.unionpay.activity.react.UPActivityReactNative": {
+    "pageType": 504
+   },
+   "com.unionpay.mobile.pay.activity.PayWalletActivity": {
+    "paySource": 1,
+    "pageType": 501
+   },
+   "com.unionpay.uppay.PayActivity": {
+    "paySource": 1,
+    "pageType": 501
+   },
+   "com.unionpay.base.UPDialog": {
+    "pageType": -1
+   },
+   "cn.com.union.fido.ui.finger.FingerOActivity": {
+    "pageType": -1
+   }
+  },
+  "startsWith": null,
+  "pattern": null
+ },
+ "com.ss.android.ugc.aweme": {
+  "equals": {
+   "com.ss.android.ugc.aweme.live.LiveDummyActivity": {
+    "pageType": 601
+   },
+   "com.ss.android.ugc.aweme.live.LiveDummyHybridTransparentActivity": {
+    "pageType": 601
+   },
+   "com.bytedance.android.anniex.container.AnnieXHostActivity": {
+    "pageType": 601
+   }
+  },
+  "startsWith": null,
+  "pattern": null
+ },
+ "com.ss.android.ugc.aweme.lite": {
+  "equals": {
+   "com.ss.android.ugc.aweme.live.LiveDummyActivity": {
+    "pageType": 701
+   },
+   "com.ss.android.ugc.aweme.live.LiveDummyHybridTransparentActivity": {
+    "pageType": 701
+   }
+  },
+  "startsWith": null,
+  "pattern": null
+ },
+ "com.ss.android.ugc.live": {
+  "equals": {
+   "com.bytedance.android.livesdkproxy.activity.LiveShellActivity": {
+    "pageType": 801
+   },
+   "com.ss.android.ugc.aweme.live.LiveDummyActivity": {
+    "pageType": 801
+   }
+  },
+  "startsWith": null,
+  "pattern": null
+ },
+ "com.sankuai.meituan": {
+  "equals": {
+   "com.sankuai.eh.framework.EHContainerActivity": {
+    "pageType": 901
+   },
+   "com.sankuai.titans.adapter.mtapp.KNBWebViewActivity": {
+    "pageType": 901
+   },
+   "com.sankuai.waimai.business.knb.KNBWebViewActivity": {
+    "pageType": 901
+   },
+   "com.meituan.android.hybridcashier.HybridCashierActivity": {
+    "pageType": 902
+   }
+  },
+  "startsWith": null,
+  "pattern": null
+ },
+ "com.sankuai.meituan.takeoutnew": {
+  "equals": {
+   "com.sankuai.eh.framework.EHContainerActivity": {
+    "pageType": 1001
+   },
+   "com.sankuai.waimai.business.knb.KNBWebViewActivity": {
+    "pageType": 1001
+   },
+   "com.meituan.android.hybridcashier.HybridCashierActivity": {
+    "pageType": 1002
+   }
+  },
+  "startsWith": null,
+  "pattern": null
+ },
+ "com.jingdong.app.mall": {
+  "equals": {
+   "com.jingdong.app.mall.WebActivity": {
+    "pageType": 1101
+   },
+   "com.jd.lib.cashier.complete.view.CashierCompleteActivity": {
+    "pageType": 1102
+   },
+   "com.jingdong.app.mall.bundle.cashierfinish.view.CashierUserContentCompleteActivity": {
+    "pageType": 1102
+   }
+  },
+  "startsWith": null,
+  "pattern": null
+ },
+ "com.jd.jrapp": {
+  "equals": {
+   "com.jd.jrapp.bm.jrv8.JRCustomDyPageActivity": {
+    "pageType": 1201
+   },
+   "com.wangyin.payment.jdpaysdk.counter.ui.pay.CounterActivity": {
+    "pageType": 1202
+   }
+  },
+  "startsWith": null,
+  "pattern": null
+ },
+ "com.xunmeng.pinduoduo": {
+  "equals": {
+   "com.xunmeng.pinduoduo.app_pay.core.PayActivity": {
+    "pageType": 1301
+   },
+   "com.xunmeng.pinduoduo.wallet.pay.internal.confirm.PayConfirmActivity": {
+    "pageType": 1301
+   },
+   "com.xunmeng.pinduoduo.wallet.pay.internal.entry.PayEntryActivity": {
+    "currPageType": 1301,
+    "varyPageType": -1,
+    "pageType": 0
+   },
+   "com.xunmeng.pinduoduo.auth_pay.ddpay.DDWalletCallbackActivity": {
+    "currPageType": 1301,
+    "varyPageType": -1,
+    "pageType": 0
+   },
+   "com.xunmeng.pinduoduo.activity.NewPageActivity": {
+    "currPageType": 1301,
+    "varyPageType": 1302,
+    "pageType": -1
+   },
+   "com.xunmeng.pinduoduo.e.o": {
+    "pageType": -1
+   }
+  },
+  "startsWith": [
+   {
+    "content": "com.xunmeng.pinduoduo.wallet.common.widget.loading.BaseLoadingDialogFragment$",
+    "currPageType": 1301,
+    "varyPageType": -1,
+    "pageType": 1351
+   },
+   {
+    "content": "com.xunmeng.pinduoduo.wallet.common.widget.dialog.BaseDialogFragment",
+    "pageType": -1
+   },
+   {
+    "content": "com.xunmeng.pinduoduo.wallet.common.keyboard",
+    "pageType": -1
+   },
+   {
+    "content": "com.xunmeng.pinduoduo.aop_defensor",
+    "pageType": -1
+   }
+  ],
+  "pattern": [
+   {
+    "content": "^[A-Za-z0-9]+\\.[A-Za-z0-9]+(\\.[A-Za-z0-9]+){0,2}$",
+    "pageType": -1
+   }
+  ]
+ },
+ "alipaySkip": {
+  "equals": {
+   "com.alipay.mobile.verifyidentity.ui.helper.DialogActivity": {
+    "pageType": -1
+   },
+   "com.alipay.mobile.verifyidentity.module.fingerprint.FingerprintCheckActivity": {
+    "pageType": -1
+   },
+   "com.alipay.mobile.verifyidentity.module.password.pay.ui.PayPwdDialogActivity": {
+    "pageType": -1
+   },
+   "com.alipay.mobile.verifyidentity.ui.VIPayProgressDialog": {
+    "pageType": -1
+   },
+   "com.alipay.android.phone.seauthenticator.iotauth.view.FpAuthDialog": {
+    "pageType": -1
+   },
+   "com.alipay.android.phone.seauthenticator.iotauth.fingerprint.FpAuthDialog": {
+    "pageType": -1
+   },
+   "com.alipay.android.phone.seauthenticator.iotauth.fingerprint.FpFullViewCompatDialog": {
+    "pageType": -1
+   },
+   "com.alipay.android.phone.seauthenticator.iotauth.face.FaceAuthDialog": {
+    "pageType": -1
+   },
+   "com.alipay.android.phone.seauthenticator.iotauth.face.FaceAuthActivity": {
+    "pageType": -1
+   },
+   "com.alipay.mobile.verifyidentity.ui.helper.APGenericProgressDialog": {
+    "pageType": -1
+   },
+   "com.alipay.android.msp.ui.widget.MiniProgressDialog": {
+    "pageType": -1
+   },
+   "com.alipay.zoloz.toyger.workspace.GarfieldActivity": {
+    "pageType": -1
+   },
+   "com.alipay.zoloz.toyger.widget.GenenalDialog": {
+    "pageType": -1
+   },
+   "com.alipay.zoloz.toyger.widget.b": {
+    "pageType": -1
+   }
+  },
+  "startsWith": null,
+  "pattern": null
+ },
+ "normalSkip": {
+  "equals": {
+   "android.view.ViewGroup": {
+    "pageType": -1
+   },
+   "android.app.Dialog": {
+    "pageType": -1
+   },
+   "android.app.AlertDialog": {
+    "pageType": -1
+   }
+  },
+  "startsWith": [
+   {
+    "content": "android.widget.",
+    "pageType": -1
+   }
+  ],
+  "pattern": null
+ }
+}
