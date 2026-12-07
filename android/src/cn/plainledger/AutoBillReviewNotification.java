@@ -3,7 +3,6 @@ package cn.plainledger;
 import android.app.*;
 import android.content.*;
 import android.media.AudioAttributes;
-import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
 import org.json.JSONObject;
@@ -12,6 +11,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** A recoverable review entry point; notification text never exposes payment details. */
 final class AutoBillReviewNotification {
  static final String EXTRA_DRAFT_ID="auto_bill_draft_id";
+ static final String URGENT_CHANNEL_ID="auto_bill_review_urgent";
  private static final String PREF_URGENT_ID="urgent_notification_id";
  private static final int ID=3802;
  private static final int URGENT_BASE_ID=3803;
@@ -30,6 +30,16 @@ final class AutoBillReviewNotification {
    if(manager!=null){manager.cancel(URGENT_BASE_ID);manager.cancel(savedId);}
   }catch(RuntimeException ignored){}
  }
+ static void ensureUrgentChannel(Context context){
+  if(Build.VERSION.SDK_INT<26)return;
+  NotificationManager manager=context.getSystemService(NotificationManager.class);
+  if(manager==null||manager.getNotificationChannel(URGENT_CHANNEL_ID)!=null)return;
+  NotificationChannel channel=new NotificationChannel(URGENT_CHANNEL_ID,"自动记账弹出提醒",NotificationManager.IMPORTANCE_HIGH);
+  channel.enableLights(false);
+  channel.enableVibration(false);
+  channel.setSound(Settings.System.DEFAULT_NOTIFICATION_URI,new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build());
+  manager.createNotificationChannel(channel);
+ }
  private static void post(Context context,JSONObject draft,int count,boolean urgent){
   try{
    NotificationManager manager=context.getSystemService(NotificationManager.class);
@@ -39,16 +49,9 @@ final class AutoBillReviewNotification {
    if(count<=0){manager.cancel(ID);manager.cancel(URGENT_BASE_ID);manager.cancel(prevUrgent);return;}
    if(Build.VERSION.SDK_INT>=33&&context.checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=android.content.pm.PackageManager.PERMISSION_GRANTED)return;
    if(!manager.areNotificationsEnabled())return;
-   String channel=urgent?"auto_bill_review_urgent":"auto_bill_review";
-   NotificationChannel nc=new NotificationChannel(channel,urgent?"自动记账弹出提醒":"待核对账单",
-    urgent?NotificationManager.IMPORTANCE_HIGH:NotificationManager.IMPORTANCE_DEFAULT);
-   Uri soundUri=Settings.System.DEFAULT_NOTIFICATION_URI;
-   if(urgent){
-    nc.enableLights(false);
-    nc.enableVibration(false);
-    if(soundUri!=null)nc.setSound(soundUri,new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build());
-   }
-   manager.createNotificationChannel(nc);
+   String channel=urgent?URGENT_CHANNEL_ID:"auto_bill_review";
+   if(urgent)ensureUrgentChannel(context);
+   else manager.createNotificationChannel(new NotificationChannel(channel,"待核对账单",NotificationManager.IMPORTANCE_DEFAULT));
    int id;
    if(urgent){
     manager.cancel(prevUrgent);
@@ -67,8 +70,7 @@ final class AutoBillReviewNotification {
     .setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(tap).setOnlyAlertOnce(!urgent)
     .setAutoCancel(urgent).setCategory(Notification.CATEGORY_REMINDER);
    if(urgent){
-    builder.setWhen(System.currentTimeMillis()).setShowWhen(true);
-    if(soundUri!=null)builder.setSound(soundUri);
+    builder.setWhen(System.currentTimeMillis()).setShowWhen(true).setSound(Settings.System.DEFAULT_NOTIFICATION_URI);
    }
    manager.notify(id,builder.build());
   }catch(RuntimeException ignored){/* Permission or provider failures never prevent saving a draft. */}

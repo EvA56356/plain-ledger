@@ -62,6 +62,76 @@ public class AutoBillDraftQueueTest {
   assertEquals(secondId,pending().getString("id"));
   assertTrue(pending().optBoolean("quickConfirmed"));
   assertNotEquals(first.draft.getString("id"),pending().getString("id"));
+  assertTrue(AutoBillDrafts.complete(context,secondId,true));
+  assertEquals(first.draft.getString("id"),pending().getString("id"));
+ }
+
+ @Test public void quickConfirmedDraftSurvivesLateChannelsAndRejectsDiscard()throws Exception{
+  String id=AutoBillDrafts.offer(context,1234,"微信","页面文字",false).draft.getString("id");
+  assertTrue(AutoBillDrafts.confirmQuickSave(context,id,1234,"用户备注","餐饮","expense","现金"));
+  // A persisted draft may still have the old default marker when a second channel arrives.
+  JSONObject confirmed=pending().put("directionDefaulted",true).put("created",System.currentTimeMillis());
+  assertTrue(prefs.edit().putString("draft",confirmed.toString()).commit());
+
+  AutoBillDrafts.Offer merged=AutoBillDrafts.offer(context,1234,"微信","支付通知",false,null,null,"income",0);
+  assertEquals(id,merged.draft.getString("id"));
+  assertTrue(merged.draft.getJSONObject("mergedChannels").getBoolean("支付通知"));
+  assertEquals(0,merged.pendingCount);
+  assertFalse(AutoBillDrafts.discard(context,id));
+  assertFalse(AutoBillDrafts.complete(context,id,false));
+  JSONObject retained=pending();
+  assertTrue(retained.getBoolean("quickConfirmed"));
+  assertEquals(1234,retained.getLong("amount"));
+  assertEquals("用户备注",retained.getString("note"));
+  assertEquals("餐饮",retained.getString("category"));
+  assertEquals("现金",retained.getString("account"));
+  assertEquals("expense",retained.getString("direction"));
+  assertEquals("null",AutoBillDrafts.peekNextUnconfirmed(context));
+
+  assertTrue(AutoBillDrafts.clearQuickConfirmed(context,id));
+  assertTrue(AutoBillDrafts.discard(context,id));
+  assertEquals("null",AutoBillDrafts.peek(context));
+ }
+
+ @Test public void serviceFeeIsPersistedOnceWhenAChannelSuppliesIt()throws Exception{
+  String id=AutoBillDrafts.offer(context,1234,"微信","页面文字",false,null,null,null,0,0).draft.getString("id");
+  assertFalse(pending().has("serviceFee"));
+
+  AutoBillDrafts.Offer withFee=AutoBillDrafts.offer(context,1234,"微信","本地 OCR",false,null,null,null,0,35);
+  assertEquals(id,withFee.draft.getString("id"));
+  assertEquals(35,pending().getLong("serviceFee"));
+
+  AutoBillDrafts.Offer later=AutoBillDrafts.offer(context,1234,"微信","支付通知",false,null,null,null,0,70);
+  assertEquals(id,later.draft.getString("id"));
+  assertEquals(35,pending().getLong("serviceFee"));
+ }
+
+ @Test public void quickConfirmedDraftsDoNotUsePendingCapacity()throws Exception{
+  for(int i=1;i<=20;i++){
+   String id=AutoBillDrafts.offer(context,i,"微信","页面文字",false).draft.getString("id");
+   assertTrue(AutoBillDrafts.confirmQuickSave(context,id,i,"","","expense"));
+  }
+  assertEquals("null",AutoBillDrafts.peekNextUnconfirmed(context));
+
+  AutoBillDrafts.Offer next=AutoBillDrafts.offer(context,21,"微信","页面文字",false);
+  assertEquals(1,next.pendingCount);
+  assertTrue(pending().getBoolean("quickConfirmed"));
+  JSONObject unconfirmed=new JSONObject(AutoBillDrafts.peekNextUnconfirmed(context));
+  assertEquals(next.draft.getString("id"),unconfirmed.getString("id"));
+  assertEquals(21,unconfirmed.getLong("amount"));
+ }
+
+ @Test public void updateDraftFieldsKeepsClearedNoteAndSelections()throws Exception{
+  String id=AutoBillDrafts.offer(context,1234,"微信","页面文字",false).draft.getString("id");
+  assertTrue(AutoBillDrafts.updateDraftFields(context,id,1234,"已有备注"));
+  assertTrue(AutoBillDrafts.updateDraftFields(context,id,1500,"","餐饮","现金"));
+  assertTrue(AutoBillDrafts.updateDraftFields(context,id,0,null,null,null));
+
+  JSONObject updated=pending();
+  assertEquals(1500,updated.getLong("amount"));
+  assertEquals("",updated.getString("note"));
+  assertEquals("餐饮",updated.getString("category"));
+  assertEquals("现金",updated.getString("account"));
  }
 
  @Test public void waitingLegacyDraftDoesNotExpireWhenANewPaymentArrives()throws Exception{
@@ -127,6 +197,7 @@ public class AutoBillDraftQueueTest {
  @Test public void committedStableEntryRecoversAnUnfinishedCompletionReceipt()throws Exception{
   String saved=AutoBillDrafts.offer(context,1234,"微信","页面文字",false).draft.getString("id");
   AutoBillDrafts.offer(context,990,"支付宝","支付通知",false);assertTrue(AutoBillDrafts.acknowledge(context,saved));
+  assertTrue(AutoBillDrafts.confirmQuickSave(context,saved,1234,"","","expense"));
   AutoBillDrafts.reconcileSaved(context,new HashSet<>(Arrays.asList("auto-"+saved,"unrelated-manual-entry")));
   assertFalse(AutoBillDrafts.contains(context,saved));assertEquals(990,pending().getLong("amount"));assertEquals("",prefs.getString("draft_opened",""));
   AutoBillDrafts.reconcileSaved(context,Collections.singleton("auto-"+saved));assertEquals(990,pending().getLong("amount"));

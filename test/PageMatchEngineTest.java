@@ -12,6 +12,7 @@ public class PageMatchEngineTest {
  private static final String UNIONPAY = "com.unionpay";
  private static final String PDD = "com.xunmeng.pinduoduo";
  private static final String ORDER_HANDLER = "com.tencent.mm.plugin.wallet_index.ui.OrderHandlerUI";
+ private static final String MSP_CASHIER = "com.alipay.android.msp.ui.views.MspContainerActivity";
  private static int checks;
 
  public static void main(String[] args) throws Exception {
@@ -28,7 +29,7 @@ public class PageMatchEngineTest {
   check(dialog.skip && dialog.pageType == -1 && dialog.paySource == 1 && engine.currentPageType() == 501, "A normal dialog preserves the page and source");
   check(engine.match("unknown.pkg", "android.widget.FrameLayout", 1151).skip, "normalSkip also applies to an unmatched package");
 
-  MatchResult taobao = engine.match(TAOBAO, "com.alipay.android.msp.ui.views.MspContainerActivity", 1200);
+  MatchResult taobao = engine.match(TAOBAO, MSP_CASHIER, 1200);
   check(taobao.pageType == 301 && taobao.paySource == 1 && !taobao.skip, "Taobao's cashier uses the 501-to-301 transition");
   check(engine.match(TAOBAO, "com.taobao.android.sku.widget.SkuDialogFragment", 1250).skip && engine.currentPageType() == 301, "Taobao SKU dialog skips without clobbering cashier context");
   MatchResult taobaoReturn = engine.match(TAOBAO, "com.taobao.OrderDetail", 1300);
@@ -38,8 +39,13 @@ public class PageMatchEngineTest {
   engine.match(UNIONPAY, "com.unionpay.uppay.PayActivity", 1302);
   check(engine.match(TAOBAO, "com.taobao.OtherActivity", 1303).pageType == 551, "Taobao's 501 prefix variant routes independently of 351");
   engine.reset();
-  check(engine.match("com.tmall.wireless", "com.alipay.android.msp.ui.views.MspContainerActivity", 1304).pageType == 401, "Tmall enters its own cashier");
-  check(engine.match("com.tmall.wireless", "com.tmall.wireless.OrderActivity", 1305).pageType == 451, "Tmall order page follows its cashier");
+  MatchResult directCashier = engine.match(TAOBAO, MSP_CASHIER, 1304);
+  check(directCashier.pageType == 301 && directCashier.paySource == 1 && !directCashier.skip
+      && PageMatchEngine.isConsumablePage(directCashier.pageType), "An initial Taobao cashier event starts a scan");
+  check(engine.match(TAOBAO, "com.taobao.OrderDetail", 1305).pageType == 351, "Direct cashier entry establishes the Taobao order context");
+  engine.reset();
+  check(engine.match("com.tmall.wireless", MSP_CASHIER, 1306).pageType == 401, "Tmall enters its own cashier");
+  check(engine.match("com.tmall.wireless", "com.tmall.wireless.OrderActivity", 1307).pageType == 451, "Tmall order page follows its cashier");
 
   engine.reset();
   MatchResult chat = engine.match(WECHAT, "com.tencent.mm.ui.chatting.ChattingUI", 1400);

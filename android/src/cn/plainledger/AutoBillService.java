@@ -49,13 +49,19 @@ public class AutoBillService extends AccessibilityService {
  private ScanTarget scanTarget;
  private long scanDueAt = -1;
  private int emptyTextScans;
- private boolean skipCurrentSurface;
+ private int skipWindow = -1;
  // Only the worker reads window trees or updates their diagnostics.
  private int[] statistics = new int[5];
  private int roots, readErrors;
  private long lastImageHash, imageHashAt;
  private ScanTarget imageTarget;
  private final Runnable scanTask = this::runScanPass;
+ private boolean screenOffRegistered;
+ private final BroadcastReceiver screenOff = new BroadcastReceiver() {
+  @Override public void onReceive(Context context, Intent intent) {
+   if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) mainHandler.post(AutoBillService.this::dismiss);
+  }
+ };
  private SharedPreferences prefs() { return getSharedPreferences("auto_bill", 0); }
  private long now() { return SystemClock.elapsedRealtime(); }
 
@@ -92,6 +98,12 @@ public class AutoBillService extends AccessibilityService {
   setServiceInfo(configuration);
   connected = true; live = this;
   prefs().registerOnSharedPreferenceChangeListener(changes);
+  if (!screenOffRegistered) {
+   IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+   if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenOff, filter, Context.RECEIVER_NOT_EXPORTED);
+   else registerReceiver(screenOff, filter);
+   screenOffRegistered = true;
+  }
   AutoBillKeepAlive.update(this);
   if (prefs().getBoolean("ocr", false)) workerHandler.post(() -> LocalOcr.warmUp(this));
   status(prefs().getBoolean("enabled", false) ? "服务已连接，等待受支持的支付页面" : "系统服务已连接，但应用内识别已暂停");
@@ -106,14 +118,14 @@ public class AutoBillService extends AccessibilityService {
    cancelScan();
    scanTarget = null;
    emptyTextScans = 0;
-   skipCurrentSurface = false;
+   skipWindow = -1;
    session.stop();
    ownership.clear();
   }
  }
 
  @Override public void onAccessibilityEvent(AccessibilityEvent event) {
-  if (event == null || !prefs().getBoolean("enabled", false) || !interactive() || overlay != null) return;
+  if (event == null || !prefs().getBoolean("enabled", false) || !interactive()) return;
   String pkg = String.valueOf(event.getPackageName());
   if (!engine.supportedPackages().contains(pkg)) { stopWatching(); return; }
   int type = event.getEventType();
@@ -127,13 +139,15 @@ public class AutoBillService extends AccessibilityService {
     ownership.observe(window, pkg, time);
     session.observe(pkg, match.skip ? "" : cls, window, time);
     if (match.skip && match.pageType <= 0) {
-     skipCurrentSurface = true;
-     scanTarget = null;
-     emptyTextScans = 0;
-     cancelScan();
+     skipWindow = window;
+     if (scanTarget != null && scanTarget.window == window) {
+      scanTarget = null;
+      emptyTextScans = 0;
+      cancelScan();
+     }
      return;
     }
-    skipCurrentSurface = false;
+    if (!match.skip) skipWindow = -1;
     if (!PageMatchEngine.isConsumablePage(match.pageType)) {
      if (match.pageType == 0 || match.pageType == 207) {
       scanTarget = null;
@@ -158,9 +172,10 @@ public class AutoBillService extends AccessibilityService {
 
   if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
    int pageType = engine.currentPageType();
-   if (!PageMatchEngine.isConsumablePage(pageType)) return;
    synchronized (session) {
-    if (skipCurrentSurface || !pkg.equals(session.pkg())) return;
+    if (skipWindow >= 0 && window == skipWindow) return;
+    if (window != skipWindow) skipWindow = -1;
+    if (!PageMatchEngine.isConsumablePage(pageType) || !pkg.equals(session.pkg())) return;
     ownership.observe(window, pkg, time);
     session.observe(pkg, "", window, time);
     session.window(window);
@@ -187,14 +202,16 @@ public class AutoBillService extends AccessibilityService {
   if (workerHandler != null) workerHandler.removeCallbacks(scanTask);
  }
  private void scheduleScan(long delay) {
+  long due = SystemClock.uptimeMillis() + delay;
+  if (delay > 0 && scanDueAt > 0 && scanDueAt <= due) return;
   workerHandler.removeCallbacks(scanTask);
-  scanDueAt = SystemClock.uptimeMillis() + delay;
-  if (delay == 0) workerHandler.post(scanTask);
-  else workerHandler.postDelayed(scanTask, delay);
+  scanDueAt = due;
+  workerHandler.postAtTime(scanTask, due);
  }
- private boolean interactive() {
-  return ((PowerManager)getSystemService(POWER_SERVICE)).isInteractive()
-    && !((KeyguardManager)getSystemService(KEYGUARD_SERVICE)).isKeyguardLocked();
+ private boolean interactive() { return interactive(this); }
+ private static boolean interactive(Context c) {
+  return c.getSystemService(PowerManager.class).isInteractive()
+    && !c.getSystemService(KeyguardManager.class).isKeyguardLocked();
  }
  private static final class ScanTarget {
   final String pkg;
@@ -258,9 +275,10 @@ public class AutoBillService extends AccessibilityService {
   catch (RuntimeException ignored) { return Collections.emptyList(); }
  }
  private static int windowRank(AccessibilityWindowInfo w) { return w.isFocused() ? 2 : w.isActive() ? 1 : 0; }
- private boolean observing(ScanTarget target) {
-  return connected && overlay == null && scanTarget == target && session.accepts(target.token, target.pkg, now());
+ private boolean sameTarget(ScanTarget target) {
+  return connected && scanTarget == target && session.accepts(target.token, target.pkg, now());
  }
+ private boolean observing(ScanTarget target) { return sameTarget(target); }
  private boolean current(ScanTarget target) {
   if (!prefs().getBoolean("enabled", false) || !interactive() || engine.currentPageType() != target.pageType) return false;
   synchronized (session) { return observing(target); }
@@ -282,8 +300,7 @@ public class AutoBillService extends AccessibilityService {
   if (bill == null && pageType >= 201 && pageType <= 300) {
    Foreground refreshed = foreground();
    if (refreshed.window != f.window) return;
-   f = refreshed;
-   text = readSurface(target, f, true);
+   text = readSurface(target, refreshed, true);
    if (text == null) return;
    bill = PaymentParser.parse(pageType, target.pkg, text.lines);
   }
@@ -293,6 +310,10 @@ public class AutoBillService extends AccessibilityService {
   }
   PaymentParser.Result fallback = PaymentScanSession.resolve(text.snapshots, text.recent);
   if (fallback.amount > 0) {
+   if (!text.snapshots.isEmpty() && PaymentParser.inspect(text.snapshots.get(0)).amount == fallback.amount) {
+    deliverBill(target, amountOnly(fallback.amount, target.pkg), text.lines, "页面文字");
+    return;
+   }
    for (int i = text.recent.size() - 1; i >= 0; i--) {
     String eventText = text.recent.get(i);
     if (PaymentParser.parse(eventText) == fallback.amount) {
@@ -303,8 +324,8 @@ public class AutoBillService extends AccessibilityService {
   }
   boolean ocrEligible = prefs().getBoolean("ocr", false)
     && PaymentScanSession.ocrAllowed(text.snapshots, text.recent, session.activity());
-  boolean hasMeaningfulText = statistics[2] + statistics[3] > 0
-    && (text.snapshots.isEmpty() || !ocrEligible);
+  boolean hasMeaningfulText = (statistics[2] + statistics[3] > 0)
+    && !PaymentScanSession.chromeOnly(text.snapshots) && !ocrEligible;
   if (hasMeaningfulText) {
    synchronized (session) {
     if (!observing(target)) return;
@@ -320,9 +341,8 @@ public class AutoBillService extends AccessibilityService {
    status(readErrors > 0 ? "窗口读取异常，等待页面更新" : ocrEligible ? "页面无可读文字，等待本地 OCR" : "页面无可读文字");
    if (ocrEligible) {
     if (emptyTextScans >= 2) {
-     Foreground captureWindow = f;
-     PageText captured = text;
-     mainHandler.post(() -> offerOcr(target, captureWindow, captured.snapshots));
+     List<String> snapshots = text.snapshots;
+     mainHandler.post(() -> offerOcr(target, snapshots));
     } else if (scanDueAt < 0) {
      // A static receipt may emit just one matched event.
      scheduleScan(SCAN_DELAY_MS);
@@ -437,10 +457,13 @@ public class AutoBillService extends AccessibilityService {
    if (session.pageHandled(target.pageType, bill, lines)) return;
   }
   mainHandler.post(() -> {
-   if (!current(target) || session.sensitiveActivity() || overlay != null) return;
+   if (!current(target)) return;
+   Foreground liveFront = foreground();
+   if (!liveFront.pkg.isEmpty() && !target.pkg.equals(liveFront.pkg)) return;
+   if (session.sensitiveActivity() || session.pageHandled(target.pageType, bill, lines)) return;
    if (recognizeParsed(bill, false, channel)) {
     synchronized (session) {
-     if (observing(target)) session.markHandled(target.pageType, bill, lines);
+     if (sameTarget(target)) session.markHandled(target.pageType, bill, lines);
     }
    }
   });
@@ -459,10 +482,12 @@ public class AutoBillService extends AccessibilityService {
  private boolean ocrCurrent(ScanTarget target) {
   return current(target) && prefs().getBoolean("ocr", false) && !session.sensitiveActivity();
  }
- private void offerOcr(ScanTarget target, Foreground f, List<String> snapshots) {
+ private void offerOcr(ScanTarget target, List<String> snapshots) {
   if (!ocrCurrent(target)) return;
   if (Build.VERSION.SDK_INT < 30) { ocrSkipped("系统版本不支持无障碍截图"); return; }
-  if (f.ime) { ocrSkipped("检测到输入法窗口，等待输入法关闭"); return; }
+  Foreground liveFront = foreground();
+  if (!target.matches(liveFront)) return;
+  if (liveFront.ime) { ocrSkipped("检测到输入法窗口，等待输入法关闭"); return; }
   long wait = 1500L - (now() - lastOcr);
   if (ocrBusy || wait > 0) {
    synchronized (session) {
@@ -470,7 +495,7 @@ public class AutoBillService extends AccessibilityService {
    }
    return;
   }
-  capture(target, f.window, f.bounds, snapshots);
+  capture(target, liveFront.window, liveFront.bounds, snapshots);
  }
  private PageText readOcrSurface(ScanTarget target, int window) {
   if (!ocrCurrent(target)) return null;
@@ -511,17 +536,22 @@ public class AutoBillService extends AccessibilityService {
     if (readOcrSurface(target, window) == null) return;
     Bitmap hardware = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
     if (hardware == null) throw new IllegalStateException();
+    Bitmap software;
     try {
-     if (Build.VERSION.SDK_INT < 34 && windowBounds != null && !windowBounds.isEmpty()) {
-      Rect crop = new Rect(windowBounds);
-      if (crop.intersect(0, 0, hardware.getWidth(), hardware.getHeight()) && crop.width() > 0 && crop.height() > 0) {
-       image = Bitmap.createBitmap(hardware, crop.left, crop.top, crop.width(), crop.height());
-      }
-     }
-     if (image == null) image = hardware.copy(Bitmap.Config.ARGB_8888, false);
+     software = hardware.copy(Bitmap.Config.ARGB_8888, false);
     } finally { hardware.recycle(); }
+    if (software == null || software == hardware) throw new IllegalStateException();
+    image = software;
    }
-   if (image == null) throw new IllegalStateException();
+   if (Build.VERSION.SDK_INT < 34 && windowBounds != null && !windowBounds.isEmpty()) {
+    Rect crop = new Rect(windowBounds);
+    int width = image.getWidth(), height = image.getHeight();
+    if (crop.intersect(0, 0, width, height) && (crop.width() < width || crop.height() < height)) {
+     Bitmap original = image;
+     image = Bitmap.createBitmap(original, crop.left, crop.top, crop.width(), crop.height());
+     if (image != original) original.recycle();
+    }
+   }
    if (!checkImage(target, image) || !ocrCurrent(target)) return;
    LocalOcr.read(this, image, new LocalOcr.Callback() {
     public void done(String text, long elapsed) {
@@ -567,6 +597,7 @@ public class AutoBillService extends AccessibilityService {
   return true;
  }
  private void finishOcr(ScanTarget target, int window, List<String> captured, String ocrText, long elapsed) {
+  if (PaymentScanSession.isAuthText(ocrText)) { status("登录、密码或验证界面已跳过识别"); return; }
   PageText text = readOcrSurface(target, window);
   if (text == null) return;
   prefs().edit().putLong("ocr_ms", elapsed).apply();
@@ -594,24 +625,23 @@ public class AutoBillService extends AccessibilityService {
  private void finishCapture() { ocrBusy = false; }
 
  private boolean recognize(long amount, String source, boolean test, String channel) {
-  return recognize(amount, source, test, channel, null, null, null, 0);
+  return recognize(amount, source, test, channel, null, null, null, 0, 0);
  }
  private boolean recognizeParsed(PaymentParser.ParsedBill bill, boolean test, String channel) {
-  return recognize(bill.amountCents, bill.source, test, channel, bill.merchant, bill.payMethod, bill.direction, bill.occurredAtMs);
+  return recognize(bill.amountCents, bill.source, test, channel, bill.merchant, bill.payMethod, bill.direction,
+    bill.occurredAtMs, bill.serviceFeeCents);
  }
  private boolean recognize(long amount, String source, boolean test, String channel,
-   String merchant, String payMethod, String direction, long occurredAtMs) {
+   String merchant, String payMethod, String direction, long occurredAtMs, long serviceFeeCents) {
   try {
-   AutoBillDrafts.Offer offer = AutoBillDrafts.offer(this, amount, source, channel, test, merchant, payMethod, direction, occurredAtMs);
-   if (offer == null || test && !offer.draft.optBoolean("test")) return false;
-   String id = AutoBillDrafts.identity(offer.draft);
+   AutoBillDrafts.Offer offer = AutoBillDrafts.offer(this, amount, source, channel, test, merchant, payMethod,
+     direction, occurredAtMs, serviceFeeCents);
+   if (offer == null) return false;
+   if (offer.draft.optBoolean("quickConfirmed")) return true;
+   if (test && !offer.draft.optBoolean("test")) return false;
    status(offer.queued ? "新账单已进入待核对队列，共 " + offer.pendingCount + " 笔" : "已通过" + channel + "识别，等待核对");
-   if (overlay != null) {
-    if (!id.equals(overlayId)) {
-     AutoBillDrafts.bringToFront(this, id);
-    }
-    return true;
-   }
+   if (!interactive()) return true;
+   if (overlay != null) return true;
    show(offer.draft, offer.pendingCount);
    return true;
   } catch (Exception e) {
@@ -629,34 +659,64 @@ public class AutoBillService extends AccessibilityService {
    return;
   }
   try {
-   AutoBillDrafts.Offer offer = AutoBillDrafts.offer(c, amount, source, "支付通知", false, null, null, null, 0);
-   if (offer != null) {
+   AutoBillDrafts.Offer offer = AutoBillDrafts.offer(c, amount, source, "支付通知", false);
+   if (offer != null && !offer.draft.optBoolean("quickConfirmed")) {
     AutoBillDrafts.status(c, "通知已识别，账单待核对，打开简账查看");
-    AutoBillDrafts.bringToFront(c, AutoBillDrafts.identity(offer.draft));
-    AutoBillDrafts.open(c);
+    openDraftWithFallback(c, new Handler(Looper.getMainLooper()), AutoBillDrafts.identity(offer.draft),
+      offer.draft, offer.pendingCount);
    }
-  } catch (Exception ignored) { AutoBillDrafts.status(c, "通知已识别，请打开简账核对"); }
+  } catch (Exception e) {
+   AutoBillDrafts.status(c, e instanceof IllegalStateException && e.getMessage() != null
+     ? e.getMessage() : "通知已识别，请打开简账核对");
+  }
  }
- private void openDraft(String id, JSONObject draft, int pendingCount) {
-  try {
-   AutoBillDrafts.bringToFront(this, id);
-   AutoBillDrafts.open(this);
-  } catch (RuntimeException ignored) { status("请通过通知打开简账核对"); }
-  mainHandler.postDelayed(() -> {
-   if (!MainActivity.isForeground() && !id.equals(prefs().getString("draft_opened", ""))
-     && AutoBillDrafts.contains(this, id)) AutoBillReviewNotification.notifyUrgentFallback(this, draft, pendingCount);
+ private static void openDraftWithFallback(Context c, Handler handler, String id, JSONObject draft, int pendingCount) {
+  if (interactive(c)) {
+   try {
+    AutoBillDrafts.bringToFront(c, id);
+    AutoBillDrafts.open(c);
+   } catch (RuntimeException e) {
+    AutoBillDrafts.status(c, e instanceof IllegalStateException && e.getMessage() != null
+      ? e.getMessage() : "请通过通知打开简账核对");
+   }
+  }
+  handler.postDelayed(() -> {
+   if (!MainActivity.isForeground() && !id.equals(c.getSharedPreferences("auto_bill", 0).getString("draft_opened", ""))
+     && AutoBillDrafts.contains(c, id)) AutoBillReviewNotification.notifyUrgentFallback(c, draft, pendingCount);
   }, 200L);
  }
  private void dismissStaleOverlay() {
   if (overlay != null && (!prefs().getBoolean("enabled", false) || overlayId.equals(prefs().getString("draft_opened", ""))
     || !AutoBillDrafts.contains(this, overlayId))) dismiss();
  }
+ private void showNextPendingOverlay() {
+  if (!interactive() || overlay != null) return;
+  String pending = AutoBillDrafts.peekNextUnconfirmed(this);
+  if ("null".equals(pending)) return;
+  JSONObject next;
+  try {
+   next = new JSONObject(pending);
+  } catch (JSONException ignored) { return; }
+  int pendingCount = next.optBoolean("test") ? 0 : 1;
+  String id = AutoBillDrafts.identity(next);
+  try {
+   JSONArray queue = new JSONArray(prefs().getString("draft_queue", "[]"));
+   for (int i = 0; i < queue.length(); i++) {
+    JSONObject draft = queue.optJSONObject(i);
+    if (draft != null && !draft.optBoolean("test") && !draft.optBoolean("quickConfirmed")
+      && !id.equals(AutoBillDrafts.identity(draft))) pendingCount++;
+   }
+  } catch (JSONException ignored) {}
+  show(next, pendingCount);
+ }
  private void show(JSONObject draft, int pendingCount) {
+  if (!interactive()) return;
   dismiss();
   long amountCents = draft.optLong("amount");
   String source = draft.optString("source"), id = AutoBillDrafts.identity(draft);
   String direction = draft.optString("direction", PaymentParser.EXPENSE);
   boolean test = draft.optBoolean("test"), income = PaymentParser.INCOME.equals(direction);
+  boolean isTransfer = PaymentParser.TRANSFER.equals(direction);
   int ink = MainActivity.uiColor(this, "ink", Color.rgb(33, 78, 67));
   int primary = MainActivity.uiColor(this, "primary", Color.rgb(33, 78, 67));
   int soft = MainActivity.uiColor(this, "soft", Color.LTGRAY);
@@ -669,7 +729,7 @@ public class AutoBillService extends AccessibilityService {
   box.requestFocus();
 
   TextView title = new TextView(this);
-  String flow = income ? "收入" : PaymentParser.TRANSFER.equals(direction) ? "转账" : "支出";
+  String flow = income ? "收入" : isTransfer ? "转账" : "支出";
   title.setText(test ? "测试弹窗" : "识别到" + source + flow);
   title.setTextColor(ink);
   title.setTextSize(18);
@@ -698,48 +758,61 @@ public class AutoBillService extends AccessibilityService {
   note.setFilters(new InputFilter[]{new InputFilter.LengthFilter(120)});
   String merchant = draft.optString("merchant");
   String defaultNote = merchant.isEmpty() ? source + "支付" : source + " · " + merchant;
-  String existingNote = draft.optString("note");
-  note.setText(!existingNote.isEmpty() ? existingNote : (test ? "自动记账测试（虚构金额）" : defaultNote));
+  note.setText(draft.isNull("note") ? (test ? "自动记账测试（虚构金额）" : defaultNote) : draft.optString("note"));
   box.addView(note, new LinearLayout.LayoutParams(-1, -2));
 
-  HorizontalScrollView scroll = new HorizontalScrollView(this);
-  scroll.setHorizontalScrollBarEnabled(false);
   RadioGroup chips = categoryChips(income, draft.optString("category"), ink, primary, soft, radius);
-  scroll.addView(chips);
-  box.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
+  addChipRow(box, chips);
+  String existingAccount = draft.optString("account");
+  Map<String, String> accountOptions = isTransfer ? Collections.emptyMap() : overlayAccounts();
+  RadioGroup accounts;
+  if (accountOptions.isEmpty()) accounts = null;
+  else {
+   String selected = accountOptions.containsKey(existingAccount) ? existingAccount
+     : resolveOverlayAccount(draft.optString("payMethod"), source);
+   accounts = choiceChips(accountOptions, selected, "", ink, primary, soft, radius);
+   TextView label = new TextView(this);
+   label.setText("账户");
+   label.setTextColor(ink);
+   box.addView(label);
+   addChipRow(box, accounts);
+  }
 
   LinearLayout actions = new LinearLayout(this);
   box.addView(actions, new LinearLayout.LayoutParams(-1, -2));
-  boolean isTransfer = PaymentParser.TRANSFER.equals(direction);
   if (!test && !isTransfer) {
    Button quick = action(actions, "直接记录", primary, Color.WHITE);
    quick.setOnClickListener(v -> {
-    long cents = editedCents(amount.getText().toString().trim());
-    if (cents <= 0) { amount.setError("请输入大于 0 的金额，最多两位小数"); amount.requestFocus(); return; }
-    RadioButton chosen = chips.findViewById(chips.getCheckedRadioButtonId());
-    String category = chosen == null ? "" : (String)chosen.getTag();
+    long cents = validatedEditedCents(amount);
+    if (cents <= 0) return;
+    String selectedCategory = checkedChip(chips, ""), selectedAccountId = checkedChip(accounts, existingAccount);
     boolean saved;
-    try { saved = AutoBillDrafts.confirmQuickSave(this, id, cents, note.getText().toString(), category, direction); }
-    catch (IllegalStateException e) { toast(e.getMessage()); return; }
+    try {
+     saved = AutoBillDrafts.confirmQuickSave(this, id, cents, note.getText().toString(), selectedCategory,
+       direction, selectedAccountId);
+    } catch (IllegalStateException e) { toast(e.getMessage()); return; }
     dismiss();
     AutoBillReviewNotification.cancelUrgent(this);
+    showNextPendingOverlay();
     toast(saved ? "已记录，打开简账自动同步" : "这笔草稿已处理");
    });
   }
   action(actions, "完整核对", isTransfer ? primary : soft, isTransfer ? Color.WHITE : ink).setOnClickListener(v -> {
-   long edited = editedCents(amount.getText().toString().trim());
+   long edited = validatedEditedCents(amount);
+   if (edited <= 0) return;
+   String selectedCategory = checkedChip(chips, ""), selectedAccountId = checkedChip(accounts, existingAccount);
    try {
-    AutoBillDrafts.updateDraftFields(this, id, edited, note.getText().toString());
-    AutoBillDrafts.bringToFront(this, id);
+    AutoBillDrafts.updateDraftFields(this, id, edited, note.getText().toString(), selectedCategory, selectedAccountId);
    } catch (IllegalStateException e) { toast(e.getMessage()); return; }
    dismiss();
-   openDraft(id, draft, pendingCount);
+   openDraftWithFallback(this, mainHandler, id, draft, pendingCount);
   });
   action(actions, "忽略", soft, ink).setOnClickListener(v -> {
    try { AutoBillDrafts.discard(this, id); }
    catch (IllegalStateException e) { toast(e.getMessage()); return; }
    AutoBillReviewNotification.cancelUrgent(this);
    dismiss();
+   showNextPendingOverlay();
   });
 
   WindowManager.LayoutParams lp = new WindowManager.LayoutParams(-1, -2, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -750,7 +823,64 @@ public class AutoBillService extends AccessibilityService {
    ((WindowManager)getSystemService(WINDOW_SERVICE)).addView(box, lp);
    overlayId = id;
    overlay = box;
-  } catch (RuntimeException ignored) { openDraft(id, draft, pendingCount); }
+  } catch (RuntimeException ignored) { openDraftWithFallback(this, mainHandler, id, draft, pendingCount); }
+ }
+ private void addChipRow(LinearLayout box, RadioGroup chips) {
+  HorizontalScrollView scroll = new HorizontalScrollView(this);
+  scroll.setHorizontalScrollBarEnabled(false);
+  scroll.addView(chips);
+  box.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
+  scroll.post(() -> {
+   View checked = chips.findViewById(chips.getCheckedRadioButtonId());
+   if (checked != null) scroll.scrollTo(checked.getLeft(), 0);
+  });
+ }
+ private Map<String, String> overlayAccounts() {
+  Map<String, String> accounts = new LinkedHashMap<>();
+  try {
+   JSONArray cache = new JSONArray(AutoBillDrafts.getCachedAccountsJson(this));
+   for (int i = 0; i < cache.length(); i++) {
+    JSONObject account = cache.optJSONObject(i);
+    if (account == null) continue;
+    String id = account.optString("id"), name = account.optString("name");
+    if (!id.isEmpty() && !name.trim().isEmpty()) accounts.put(id, name);
+   }
+  } catch (JSONException ignored) {}
+  return accounts;
+ }
+ private String resolveOverlayAccount(String payMethod, String source) {
+  Map<String, String> accounts = overlayAccounts();
+  String matched = matchOverlayAccount(accounts, payMethod);
+  if (matched.isEmpty()) matched = matchOverlayAccount(accounts, source);
+  if (matched.isEmpty() && !accounts.isEmpty()) matched = accounts.keySet().iterator().next();
+  return matched;
+ }
+ private static String matchOverlayAccount(Map<String, String> accounts, String rawHint) {
+  String hint = rawHint == null ? "" : rawHint.trim().toLowerCase(Locale.ROOT);
+  if (hint.isEmpty()) return "";
+  String keyword = accountKeyword(hint), namedMatch = "", keywordMatch = "";
+  int matchedLength = 0;
+  for (Map.Entry<String, String> account : accounts.entrySet()) {
+   String id = account.getKey(), name = account.getValue().trim().toLowerCase(Locale.ROOT);
+   if (hint.equals(name) || hint.equalsIgnoreCase(id)) return id;
+   String accountKey = accountKeyword(name);
+   if (accountKey.isEmpty()) accountKey = accountKeyword(id.toLowerCase(Locale.ROOT));
+   boolean matchesKeyword = !keyword.isEmpty() && keyword.equals(accountKey);
+   if (matchesKeyword && keywordMatch.isEmpty()) keywordMatch = id;
+   if ((keyword.isEmpty() || accountKey.isEmpty() || matchesKeyword) && name.length() > matchedLength
+     && (hint.contains(name) || name.contains(hint))) {
+    namedMatch = id;
+    matchedLength = name.length();
+   }
+  }
+  return namedMatch.isEmpty() ? keywordMatch : namedMatch;
+ }
+ private static String accountKeyword(String hint) {
+  if (hint.equals("bank") || hint.contains("银行") || hint.contains("信用卡") || hint.contains("储蓄卡")
+    || hint.contains("借记卡") || hint.contains("贷记卡")) return "bank";
+  if (hint.equals("wechat") || hint.contains("微信") || hint.contains("零钱")) return "wechat";
+  if (hint.equals("alipay") || hint.contains("支付宝") || hint.contains("余额宝")) return "alipay";
+  return "";
  }
  private RadioGroup categoryChips(boolean income, String selected, int ink, int primary, int soft, float radius) {
   String type = income ? PaymentParser.INCOME : PaymentParser.EXPENSE;
@@ -769,16 +899,20 @@ public class AutoBillService extends AccessibilityService {
    String[] defaults = income ? new String[]{"收款", "红包", "工资", "其它"} : new String[]{"餐饮", "购物", "交通", "其它"};
    for (String name : defaults) categories.put(name, name);
   }
+  return choiceChips(categories, selected, preferred, ink, primary, soft, radius);
+ }
+ private RadioGroup choiceChips(Map<String, String> options, String selected, String preferred, int ink, int primary,
+   int soft, float radius) {
   RadioGroup chips = new RadioGroup(this);
   chips.setOrientation(LinearLayout.HORIZONTAL);
   int defaultId = View.NO_ID, preferredId = View.NO_ID, selectedId = View.NO_ID;
   int[][] states = {{android.R.attr.state_checked}, {}};
   ColorStateList colors = new ColorStateList(states, new int[]{Color.WHITE, ink});
-  for (Map.Entry<String, String> category : categories.entrySet()) {
+  for (Map.Entry<String, String> option : options.entrySet()) {
    RadioButton chip = new RadioButton(this);
    chip.setId(View.generateViewId());
-   chip.setTag(category.getKey());
-   chip.setText(category.getValue());
+   chip.setTag(option.getKey());
+   chip.setText(option.getValue());
    chip.setSingleLine(true);
    chip.setTextColor(colors);
    chip.setButtonDrawable(null);
@@ -792,11 +926,24 @@ public class AutoBillService extends AccessibilityService {
    lp.setMarginEnd(dp(6));
    chips.addView(chip, lp);
    if (defaultId == View.NO_ID) defaultId = chip.getId();
-   if (preferred.equals(category.getValue())) preferredId = chip.getId();
-   if (selected.equals(category.getKey())) selectedId = chip.getId();
+   if (preferred.equals(option.getValue())) preferredId = chip.getId();
+   if (selected.equals(option.getKey())) selectedId = chip.getId();
   }
   chips.check(selectedId != View.NO_ID ? selectedId : preferredId != View.NO_ID ? preferredId : defaultId);
   return chips;
+ }
+ private static String checkedChip(RadioGroup chips, String fallback) {
+  if (chips == null) return fallback;
+  RadioButton checked = chips.findViewById(chips.getCheckedRadioButtonId());
+  return checked == null ? fallback : (String)checked.getTag();
+ }
+ private static long validatedEditedCents(EditText amount) {
+  long cents = editedCents(amount.getText().toString().trim());
+  if (cents <= 0) {
+   amount.setError("请输入大于 0 的金额，最多两位小数");
+   amount.requestFocus();
+  }
+  return cents;
  }
  private static long editedCents(String value) {
   if (!value.matches("[0-9]{1,9}(?:\\.[0-9]{0,2})?|\\.[0-9]{1,2}")) return 0;
@@ -830,6 +977,10 @@ public class AutoBillService extends AccessibilityService {
   connected = false;
   live = null;
   prefs().unregisterOnSharedPreferenceChangeListener(changes);
+  if (screenOffRegistered) {
+   unregisterReceiver(screenOff);
+   screenOffRegistered = false;
+  }
   stopWatching();
   if (worker != null) worker.quitSafely();
   mainHandler.removeCallbacksAndMessages(null);

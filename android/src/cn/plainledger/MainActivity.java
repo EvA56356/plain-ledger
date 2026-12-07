@@ -120,7 +120,7 @@ public class MainActivity extends Activity {
   @JavascriptInterface public boolean ackAutoDraft(String id){try{return AutoBillDrafts.acknowledge(MainActivity.this,id);}catch(Exception e){return false;}}
   @JavascriptInterface public synchronized boolean finishAutoDraft(String id,boolean saved){
    try{
-    if(saved)try(Cursor c=db.rawQuery("SELECT id FROM entries WHERE id=?",new String[]{"auto-"+id})){if(!c.moveToFirst())return false;}
+    if(saved&&!hasCommittedAutoId("auto-"+id))return false;
     if(AutoBillDrafts.complete(MainActivity.this,id,saved))return true;
     // Completion is idempotent and never consumes a different queue item.
     return !AutoBillDrafts.contains(MainActivity.this,id);
@@ -193,8 +193,30 @@ public class MainActivity extends Activity {
   }
   return result;
  }
+ private JSONArray committedTransfers(){
+  try(Cursor c=db.rawQuery("SELECT payload FROM state WHERE id=1",null)){
+   if(c.moveToFirst())return new JSONObject(c.getString(0)).optJSONArray("transfers");
+  }catch(JSONException ignored){}
+  return null;
+ }
+ private boolean hasCommittedAutoId(String autoId){
+  try(Cursor c=db.rawQuery("SELECT id FROM entries WHERE id=?",new String[]{autoId})){if(c.moveToFirst())return true;}
+  JSONArray transfers=committedTransfers();
+  if(transfers!=null)for(int i=0;i<transfers.length();i++){
+   JSONObject transfer=transfers.optJSONObject(i);
+   if(transfer!=null&&autoId.equals(transfer.optString("id")))return true;
+  }
+  return false;
+ }
  private void reconcileSavedDrafts(){try{
   java.util.Set<String> ids=new java.util.HashSet<>();try(Cursor c=db.rawQuery("SELECT id FROM entries WHERE id LIKE 'auto-%'",null)){while(c.moveToNext())ids.add(c.getString(0));}
+  JSONArray transfers=committedTransfers();
+  if(transfers!=null)for(int i=0;i<transfers.length();i++){
+   JSONObject transfer=transfers.optJSONObject(i);
+   if(transfer==null)continue;
+   String id=transfer.optString("id");
+   if(id.startsWith("auto-"))ids.add(id);
+  }
   AutoBillDrafts.reconcileSaved(this,ids);
  }catch(Exception ignored){/* A committed database save remains successful if its review receipt needs retrying. */}}
  private boolean notificationGranted(){String value=android.provider.Settings.Secure.getString(getContentResolver(),"enabled_notification_listeners");if(value==null)return false;for(String item:value.split(":")){ComponentName c=ComponentName.unflattenFromString(item);if(c!=null&&c.getPackageName().equals(getPackageName())&&c.getClassName().equals("cn.plainledger.PaymentNotifications"))return true;}return false;}

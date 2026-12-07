@@ -7,7 +7,9 @@ import java.util.*;
 
 /** Local draft queue shared by page, OCR, and notification recognition. */
 public final class AutoBillDrafts {
- private static final int CAPACITY=20;
+ private static final int PENDING_CAPACITY=20;
+ private static final int QUICK_CAPACITY=200;
+ private static final int TOTAL_CAPACITY=PENDING_CAPACITY+QUICK_CAPACITY;
  private static final long CROSS_CHANNEL_WINDOW_MS=3000L;
  private static final long SOFT_DUP_WINDOW_MS=120000L;
  public static final class Offer {
@@ -19,14 +21,22 @@ public final class AutoBillDrafts {
  }
  public static synchronized Offer offer(Context c,long amount,String source,String channel,boolean test,
    String merchant,String payMethod,String direction,long occurredAtMs)throws Exception{
+  return offer(c,amount,source,channel,test,merchant,payMethod,direction,occurredAtMs,0);
+ }
+ public static synchronized Offer offer(Context c,long amount,String source,String channel,boolean test,
+   String merchant,String payMethod,String direction,long occurredAtMs,long serviceFeeCents)throws Exception{
   if(!validAmount(amount))throw new IllegalArgumentException();
   SharedPreferences p=c.getSharedPreferences("auto_bill",0);long now=System.currentTimeMillis();List<JSONObject> drafts=read(p);
   // An unopened synthetic test must never occupy a real payment's place or capacity.
-  if(test){
-   for(JSONObject old:drafts)if(!old.optBoolean("test"))return new Offer(old,false,false,drafts.size());
-  }else{
+  if(!test){
    String opened=p.getString("draft_opened","");
    drafts.removeIf(d->d.optBoolean("test")&&!identity(d).equals(opened));
+  }
+  int quickCount=0;
+  for(JSONObject old:drafts)if(old.optBoolean("quickConfirmed"))quickCount++;
+  int unconfirmedCount=drafts.size()-quickCount;
+  if(test){
+   for(JSONObject old:drafts)if(!old.optBoolean("test"))return new Offer(old,false,false,unconfirmedCount);
   }
   JSONObject latest=null;
   for(JSONObject old:drafts){
@@ -37,49 +47,56 @@ public final class AutoBillDrafts {
   if(latest!=null&&within(now,latest.optLong("created"),CROSS_CHANNEL_WINDOW_MS)){
    String oldChannel=latest.optString("channel",null);
    if(hasText(channel)&&hasText(oldChannel)&&!Objects.equals(channel,oldChannel)
-     &&compatible(latest.optString("merchant"),merchant)
+     &&compatible(latest.optString("merchant"),PaymentParser.sanitizeLabel(merchant))
      &&(latest.optBoolean("directionDefaulted")||compatible(latest.optString("direction"),direction))){
     JSONObject merged=latest.optJSONObject("mergedChannels");
     if(merged==null)merged=new JSONObject();
     // A second delivery through any already seen channel can be another real payment.
     if(!merged.has(channel)){
      latest.put("mergedChannels",merged.put(channel,true));
-     fillMetadata(latest,merchant,payMethod,direction,occurredAtMs);
+     fillMetadata(latest,merchant,payMethod,direction,occurredAtMs,serviceFeeCents);
      commit(write(p,drafts));
-     return new Offer(latest,false,false,drafts.size());
+     return new Offer(latest,false,false,unconfirmedCount);
     }
    }
   }
   String key="recent_"+source+"_"+amount;
   boolean possibleDuplicate=latest!=null||(!test&&within(now,p.getLong(key,0),SOFT_DUP_WINDOW_MS));
-  if(drafts.size()>=CAPACITY)throw new IllegalStateException("待核对账单已达 20 笔，请先核对或忽略已有账单");
+  if(unconfirmedCount>=PENDING_CAPACITY)throw new IllegalStateException("待核对账单已达 20 笔，请先核对或忽略已有账单");
+  if(quickCount>=QUICK_CAPACITY)throw new IllegalStateException("待同步账单已达上限，请打开简账自动同步");
   JSONObject d=new JSONObject().put("id",UUID.randomUUID().toString()).put("amount",amount).put("source",source)
    .put("channel",channel).put("test",test).put("created",now).put("possibleDuplicate",possibleDuplicate)
    .put("quickConfirmed",false);
-  fillMetadata(d,merchant,payMethod,direction,occurredAtMs);
+  fillMetadata(d,merchant,payMethod,direction,occurredAtMs,serviceFeeCents);
   boolean fresh=drafts.isEmpty();drafts.add(d);SharedPreferences.Editor edit=write(p,drafts);
   // Bound the persisted fingerprint set. Tests never suppress real bills.
   for(Map.Entry<String,?> entry:p.getAll().entrySet())if(entry.getKey().startsWith("recent_")&&entry.getValue() instanceof Long
     &&!within(now,(Long)entry.getValue(),SOFT_DUP_WINDOW_MS))edit.remove(entry.getKey());
   if(!test)edit.putLong(key,now);
-  commit(edit);notifyPending(c,drafts);return new Offer(d,fresh,!fresh,drafts.size());
+  commit(edit);notifyPending(c,drafts);return new Offer(d,fresh,!fresh,unconfirmedCount+(test?0:1));
  }
  private static boolean within(long now,long before,long window){return before>0&&now>=before&&now-before<=window;}
  private static boolean validAmount(long amount){return amount>0&&amount<=99999999999L;}
  private static boolean hasText(String value){return value!=null&&!value.trim().isEmpty();}
  private static boolean compatible(String existing,String incoming){return !hasText(existing)||!hasText(incoming)||Objects.equals(existing.trim(),incoming.trim());}
- private static void fillMetadata(JSONObject d,String merchant,String payMethod,String direction,long occurredAtMs)throws JSONException{
+ private static void fillMetadata(JSONObject d,String merchant,String payMethod,String direction,long occurredAtMs,
+   long serviceFeeCents)throws JSONException{
+  merchant=PaymentParser.sanitizeLabel(merchant);
+  payMethod=PaymentParser.sanitizeLabel(payMethod);
   if(hasText(merchant)&&!hasText(d.optString("merchant")))d.put("merchant",merchant);
   if(hasText(payMethod)&&!hasText(d.optString("payMethod")))d.put("payMethod",payMethod);
-  // A later channel can supply values that originally fell back to defaults.
-  if(hasText(direction)&&(!d.has("direction")||d.optBoolean("directionDefaulted"))){
-   d.put("direction",direction);d.remove("directionDefaulted");
+  // A confirmed direction belongs to the user's review, even if a legacy default marker remains.
+  if(!d.optBoolean("quickConfirmed")){
+   if(hasText(direction)&&(!d.has("direction")||d.optBoolean("directionDefaulted"))){
+    d.put("direction",direction);d.remove("directionDefaulted");
+   }
+   if(!d.has("direction"))d.put("direction","expense").put("directionDefaulted",true);
   }
-  if(!d.has("direction"))d.put("direction","expense").put("directionDefaulted",true);
   if(occurredAtMs>0&&(!d.has("occurredAt")||d.optBoolean("occurredAtDefaulted"))){
    d.put("occurredAt",occurredAtMs);d.remove("occurredAtDefaulted");
   }
   if(!d.has("occurredAt"))d.put("occurredAt",d.optLong("created")).put("occurredAtDefaulted",true);
+  if(serviceFeeCents>0&&!d.has("serviceFee"))d.put("serviceFee",serviceFeeCents);
  }
  /** Peeking never consumes a draft. Waiting for an editor must not expire a pending review. */
  public static synchronized String peek(Context c){
@@ -89,6 +106,11 @@ public final class AutoBillDrafts {
   if(!head.equals(p.getString("draft","null")))commit(write(p,drafts));
   for(JSONObject draft:drafts)if(draft.optBoolean("quickConfirmed"))return draft.toString();
   return head;
+ }
+ public static synchronized String peekNextUnconfirmed(Context c){
+  for(JSONObject draft:read(c.getSharedPreferences("auto_bill",0)))
+   if(!draft.optBoolean("quickConfirmed"))return draft.toString();
+  return "null";
  }
  public static synchronized boolean bringToFront(Context c,String id){
   SharedPreferences p=c.getSharedPreferences("auto_bill",0);List<JSONObject> drafts=read(p);
@@ -101,6 +123,9 @@ public final class AutoBillDrafts {
   commit(edit);return true;
  }
  public static synchronized boolean confirmQuickSave(Context c,String id,long amount,String note,String category,String direction){
+  return confirmQuickSave(c,id,amount,note,category,direction,null);
+ }
+ public static synchronized boolean confirmQuickSave(Context c,String id,long amount,String note,String category,String direction,String account){
   if(!validAmount(amount))return false;
   SharedPreferences p=c.getSharedPreferences("auto_bill",0);List<JSONObject> drafts=read(p);
   int index=indexOf(drafts,id);if(index<0)return false;
@@ -108,17 +133,23 @@ public final class AutoBillDrafts {
   try{
    d.put("amount",amount).put("note",note==null?"":note).put("category",category==null?"":category)
     .put("direction",hasText(direction)?direction:d.optString("direction","expense")).put("quickConfirmed",true);
+   if(hasText(account))d.put("account",account);
    d.remove("directionDefaulted");
   }catch(JSONException e){throw new IllegalStateException(e);}
   commit(write(p,drafts));notifyPending(c,drafts);return true;
  }
  public static synchronized boolean updateDraftFields(Context c,String id,long amount,String note){
+  return updateDraftFields(c,id,amount,note,null,null);
+ }
+ public static synchronized boolean updateDraftFields(Context c,String id,long amount,String note,String category,String account){
   SharedPreferences p=c.getSharedPreferences("auto_bill",0);List<JSONObject> drafts=read(p);
   int index=indexOf(drafts,id);if(index<0)return false;
   JSONObject d=drafts.get(index);
   try{
    if(validAmount(amount))d.put("amount",amount);
    if(note!=null)d.put("note",note);
+   if(category!=null)d.put("category",category);
+   if(account!=null)d.put("account",account);
   }catch(JSONException e){throw new IllegalStateException(e);}
   commit(write(p,drafts));return true;
  }
@@ -152,8 +183,9 @@ public final class AutoBillDrafts {
  public static synchronized boolean discard(Context c,String id){return remove(c,id,false);}
  private static boolean remove(Context c,String id,boolean saved){
   SharedPreferences p=c.getSharedPreferences("auto_bill",0);List<JSONObject> drafts=read(p);
-  if(id==null)return false;
-  boolean removed=drafts.removeIf(d->id.equals(identity(d)));if(!removed)return false;
+  int index=indexOf(drafts,id);
+  if(index<0||(!saved&&drafts.get(index).optBoolean("quickConfirmed")))return false;
+  drafts.remove(index);
   SharedPreferences.Editor edit=write(p,drafts).putString("status",saved?"识别账单已保存，其余待核对账单已保留":"已忽略识别账单，其余待核对账单已保留").putLong("status_at",System.currentTimeMillis());
   if(id.equals(p.getString("draft_opened","")))edit.remove("draft_opened");commit(edit);notifyPending(c,drafts);return true;
  }
@@ -177,7 +209,7 @@ public final class AutoBillDrafts {
  private static List<JSONObject> read(SharedPreferences p){
   List<JSONObject> drafts=new ArrayList<>();Set<String> ids=new HashSet<>();
   try{add(drafts,ids,new JSONObject(p.getString("draft","null")));}catch(Exception ignored){}
-  try{JSONArray queue=new JSONArray(p.getString("draft_queue","[]"));for(int i=0;i<queue.length()&&drafts.size()<CAPACITY;i++)add(drafts,ids,queue.optJSONObject(i));}catch(Exception ignored){}
+  try{JSONArray queue=new JSONArray(p.getString("draft_queue","[]"));for(int i=0;i<queue.length()&&drafts.size()<TOTAL_CAPACITY;i++)add(drafts,ids,queue.optJSONObject(i));}catch(Exception ignored){}
   return drafts;
  }
  private static void add(List<JSONObject> drafts,Set<String> ids,JSONObject d){if(d!=null&&validAmount(d.optLong("amount"))&&ids.add(identity(d)))drafts.add(d);}

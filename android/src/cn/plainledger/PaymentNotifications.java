@@ -2,16 +2,31 @@ package cn.plainledger;
 import android.app.Notification;
 import android.service.notification.*;
 import android.os.Bundle;
+import android.os.SystemClock;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 /** Optional notification listener: only explicitly supported payment apps and recent arrivals. */
 public class PaymentNotifications extends NotificationListenerService {
- private static final Map<String,String> RECENT_KEYS=new LinkedHashMap<>();
+ private static final long DUPLICATE_WINDOW_MS=10_000L;
+ private static final Map<String,RecentNotification> RECENT_KEYS=new LinkedHashMap<>();
+
+ private static final class RecentNotification {
+  final String signature;
+  final long timeMs;
+
+  RecentNotification(String signature,long timeMs){
+   this.signature=signature;
+   this.timeMs=timeMs;
+  }
+ }
+
  private static synchronized boolean seenNotification(String key,String signature){
   if(key==null||key.isEmpty())return false;
-  if(signature.equals(RECENT_KEYS.get(key)))return true;
-  RECENT_KEYS.put(key,signature);
+  long now=SystemClock.elapsedRealtime();
+  RecentNotification previous=RECENT_KEYS.get(key);
+  if(previous!=null&&signature.equals(previous.signature)&&now-previous.timeMs<DUPLICATE_WINDOW_MS)return true;
+  RECENT_KEYS.put(key,new RecentNotification(signature,now));
   while(RECENT_KEYS.size()>32)RECENT_KEYS.remove(RECENT_KEYS.keySet().iterator().next());
   return false;
  }
@@ -43,5 +58,8 @@ public class PaymentNotifications extends NotificationListenerService {
   long amount=PaymentParser.parseNotification(text.toString());if(amount==0){AutoBillDrafts.status(this,"收到支付应用通知，但未找到明确的支出金额");return;}
   if(seenNotification(sbn.getKey(),amount+"|"+text.toString().hashCode()))return;
   AutoBillService.notification(this,amount,origin);
+ }
+ @Override public void onNotificationRemoved(StatusBarNotification sbn){
+  synchronized(PaymentNotifications.class){RECENT_KEYS.remove(sbn.getKey());}
  }
 }

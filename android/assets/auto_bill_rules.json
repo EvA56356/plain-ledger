@@ -131,7 +131,7 @@
    "com.alipay.android.msp.ui.views.MspContainerActivity": {
     "currPageType": 501,
     "varyPageType": 301,
-    "pageType": -1,
+    "pageType": 301,
     "assignPay": 3,
     "paySource": 1
    },

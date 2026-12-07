@@ -74,7 +74,12 @@ public class PaymentScanSessionTest {
   check(!PaymentScanSession.ocrAllowed(text("朋友讨论支付\n按住说话"),empty,"LauncherUI"),"Payment words in chat do not permit OCR");
   check(PaymentScanSession.ocrAllowed(text("订单详情"),empty,"WalletOrderInfoNewUI"),"A payment Activity can contain partially exposed receipt text");
   java.util.List<String> webChrome = text("返回\n更多");
+  check(PaymentScanSession.chromeOnly(webChrome),"Navigation buttons are WebView chrome");
+  check(!PaymentScanSession.chromeOnly(text("返回\n一篇普通文章")),"Visible article text counts as page content");
   check(PaymentScanSession.ocrAllowed(webChrome,empty,"com.tencent.mm.plugin.webview.ui.tools.WebViewUI"),"A partial WebView shell remains eligible for OCR");
+  check(!PaymentScanSession.ocrAllowed(text("一篇普通文章"),empty,"WebViewUI"),"Readable articles in WebViewUI leave OCR disabled");
+  check(!PaymentScanSession.ocrAllowed(text("返回\n一篇普通文章"),success,"com.tencent.mm.plugin.webview.ui.tools.WebViewUI"),"A readable WebView article takes precedence over recent payment text");
+  check(PaymentScanSession.ocrAllowed(webChrome,success,"WebViewUI"),"Recent receipt evidence permits OCR through WebView chrome");
   check(PaymentScanSession.resolve(webChrome,success).amount==1234,"WebView chrome allows a fresh receipt event to supply the amount");
   check(!PaymentScanSession.ocrAllowed(webChrome,text("支付失败"),"WebViewUI"),"A current failure still blocks OCR through WebView chrome");
   check(PaymentScanSession.ocrAllowed(text("支付成功\n¥19.90\n¥25.00"),empty,"WebViewUI"),"Two amounts alone do not block a screenshot");
@@ -121,6 +126,15 @@ public class PaymentScanSessionTest {
   check(!auth.sensitiveActivity(),"A rootless replacement can continue without a completed receipt or Activity event");
   auth.confirmPaymentSurface(text("请输入支付密码"),success,false);
   check(auth.sensitiveActivity(),"A current authentication prompt overrides old successful events");
+  for (String prompt : text("请输入6位支付密码", "输入 ６ 位数字验证码", "输入六位口令", "输入十二位密码")) {
+   check(PaymentScanSession.isAuthText(prompt),"Authentication detects the digit count in " + prompt);
+   auth.confirmPaymentSurface(text(prompt),success,false);
+   check(auth.sensitiveActivity(),"A counted live authentication prompt protects the current surface");
+   check(!PaymentScanSession.ocrAllowed(text(prompt),empty,"WalletOrderInfoNewUI"),"A counted authentication prompt blocks OCR in a payment Activity");
+   check(!PaymentScanSession.ocrAllowed(webChrome,text(prompt),"WebViewUI"),"A recent counted authentication prompt blocks OCR through WebView chrome");
+  }
+  check(!PaymentScanSession.isAuthText(null),"Null text has no authentication prompt");
+  check(!PaymentScanSession.isAuthText("输入6位订单号"),"An order-number prompt leaves authentication inactive");
   auth.confirmPaymentSurface(success,empty,true);
   check(auth.sensitiveActivity(),"Visible password fields override receipt-like text");
   auth.confirmPaymentSurface(webChrome,empty,false);

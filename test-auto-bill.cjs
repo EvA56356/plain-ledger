@@ -1,23 +1,36 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
 const source=fs.readFileSync(__dirname+'/web/auto-bill.js','utf8');
+const reviewHelpers=fs.readFileSync(__dirname+'/web/app.js','utf8').split('\n')
+ .filter(line=>/^(?:const (?:esc|money|cents|field)=|function manage\()/.test(line)).join('\n');
 const make=(id,extra={})=>({id,amount:1234,source:'支付宝',created:Date.now(),...extra});
-function harness(initial=[]){
- const h={drafts:initial,foreground:true,editing:false,acknowledged:[],completed:[],opened:0,failRender:false,failFill:false,failAck:false,throwAck:false,failFinish:false};
- const els={};for(const key of ['#month','#entryTitle','#entryError'])els[key]={value:'',textContent:''};
+function harness(initial=[],withPersistence=false){
+ const h={drafts:initial,foreground:true,editing:false,managing:false,acknowledged:[],completed:[],finishAttempts:[],persisted:[],opened:0,failRender:false,failFill:false,failAck:false,throwAck:false,failFinish:false};
+ const els={};for(const key of ['#month','#entryTitle','#entryError','#manageTitle','#manageFields','#manageError'])els[key]={value:'',textContent:'',innerHTML:''};
  const fields={};for(const key of ['amount','date','note','account'])fields[key]={value:''};els['#entryForm']={elements:fields};
- const listeners={};els['#entryDialog']={get open(){return h.editing},addEventListener(name,fn){listeners[name]=fn},close(){h.editing=false;listeners.close?.()}};
+ function dialog(flag){
+  const listeners={};
+  return {get open(){return h[flag]},addEventListener(name,fn){listeners[name]=fn},showModal(){h[flag]=true},close(){if(h[flag]){h[flag]=false;listeners.close?.()}}};
+ }
+ els['#entryDialog']=dialog('editing');els['#manageDialog']=dialog('managing');els['#manageForm']={};
  const android={takeAutoDraft:()=>JSON.stringify(h.drafts[0]||null),isAppForeground:()=>h.foreground,
   ackAutoDraft(id){if(h.throwAck)throw Error('native commit failed');if(h.failAck)return false;if(!h.drafts.some(d=>d.id===id))return false;h.acknowledged.push(id);return true},
-  finishAutoDraft(id,saved){if(h.failFinish)return false;h.completed.push({id,saved});h.drafts=h.drafts.filter(d=>d.id!==id);return true},
+  finishAutoDraft(id,saved){h.finishAttempts.push({id,saved});if(h.failFinish)return false;h.completed.push({id,saved});h.drafts=h.drafts.filter(d=>d.id!==id);return true},
   autoBillStatus:()=>JSON.stringify({enabled:true,systemEnabled:true,connected:true})};
  const context=vm.createContext({console,JSON,Date,Number,String,Android:android,window:{Android:android,addEventListener(){}},
-  document:{visibilityState:'visible',querySelector:()=>h.editing?{}:null,addEventListener(){}},setInterval(){},
-  state:{entries:[],accounts:[{id:'alipay',name:'支付宝'}],categories:[{id:'child-food',name:'餐饮',type:'expense',parentId:'travel'},{id:'food',name:'餐饮',type:'expense'},{id:'other',name:'其它',type:'expense'}]},
-  page:'settings',selectedDay:'',selectedCategory:'',today:()=> '2026-10-20',$:s=>els[s]||null,esc:s=>String(s),
+  document:{visibilityState:'visible',querySelector:()=>h.editing?els['#entryDialog']:h.managing?els['#manageDialog']:null,addEventListener(){}},setInterval(){},
+  FormData:class{constructor(form){this.values=form.values}get(name){return this.values[name]??null}},
+  state:{entries:[],transfers:[],accounts:[{id:'alipay',name:'支付宝'}],categories:[{id:'child-food',name:'餐饮',type:'expense',parentId:'travel'},{id:'food',name:'餐饮',type:'expense'},{id:'other',name:'其它',type:'expense'}]},
+  page:'settings',selectedDay:'',selectedCategory:'',today:()=> '2026-10-20',$:s=>els[s]||null,
   render:()=>{if(h.failRender)throw Error('render failed')},openEntry:()=>{h.opened++;h.editing=true},categoryButtons(){if(h.failFill)throw Error('fill failed')},toast(){}});
+ if(withPersistence){
+  context.clone=()=>JSON.parse(JSON.stringify(context.state));
+  context.persist=async next=>{h.persisted.push(next);context.state=next;if(h.failAfterPersist)throw Error('render failed')};
+ }
  h.run=s=>vm.runInContext(s,context);h.receive=()=>h.run('receiveAutoDraft()');h.fields=fields;h.els=els;h.close=()=>els['#entryDialog'].close();
  h.save=()=>{h.run('state.entries.push({id:window.autoDraftEntryId()});window.autoDraftSaved()');h.close()};
- h.newPage=()=>harness(h.drafts);
+ h.submitTransfer=values=>{const form=els['#manageForm'];form.values=values;return form.onsubmit({target:form,preventDefault(){}})};
+ h.newPage=()=>harness(h.drafts,withPersistence);
+ vm.runInContext(reviewHelpers,context);
  vm.runInContext(source,context);return h;
 }
 {
@@ -115,4 +128,81 @@ for(const failure of ['failAck','throwAck']){
  assert.doesNotThrow(()=>h.run('autoBillSettings()'));
  assert.match(h.run('autoBillRomHtml({romPermissions:{isMiuiOrHyperOs:true,romName:"HyperOS",bgPopupAllowed:"denied",batteryOptimizationIgnored:false,notificationsEnabled:true,urgentChannelHeadsUpReady:true}})'),/小米 \/ HyperOS 专属权限自检/);
 }
-console.log('Automatic draft delivery, persistent review lifecycle, stable save recovery, ordered queue, edit preservation, acknowledgement/completion retries, cancellation, dates and diagnostics checks passed');
+for(const quickConfirmed of [false,true]){
+ const bankPayment={source:'微信',payMethod:'微信支付 · 招商银行储蓄卡',merchant:'示例商户',note:'',quickConfirmed};
+ const h=harness([make('bank-method',bankPayment),make('chosen-account',{...bankPayment,account:'cash'})]);
+ h.run("state.accounts.push({id:'wechat',name:'微信'},{id:'bank',name:'银行卡'},{id:'cash',name:'现金'})");
+ h.receive();
+ assert.equal(quickConfirmed?h.run('state.entries[0].account'):h.fields.account.value,'bank');
+ assert.equal(quickConfirmed?h.run('state.entries[0].note'):h.fields.note.value,'','An explicitly empty note survives the merchant fallback');
+ if(!quickConfirmed)h.close();
+ h.receive();
+ assert.equal(quickConfirmed?h.run('state.entries[1].account'):h.fields.account.value,'cash','The selected account has priority over payment method and source');
+}
+{
+ const h=harness();
+ const rom=permissions=>h.run(`autoBillRomHtml({romPermissions:${JSON.stringify(permissions)}})`);
+ const miui={isMiuiOrHyperOs:true,romName:'HyperOS',notificationsEnabled:true,urgentChannelHeadsUpReady:false};
+ const notCreated=rom({...miui,batteryOptimizationIgnored:true,urgentChannelState:'not_created'});
+ assert.match(notCreated,/已忽略系统电池优化.*小米省电策略中确认已设为“无限制”/);
+ assert.match(notCreated,/重要提醒渠道尚未创建/);
+ assert.doesNotMatch(notCreated,/渠道被降级/);
+ const legacy=rom({...miui,batteryOptimizationIgnored:false});
+ assert.match(legacy,/仍受系统电池优化.*小米省电策略中确认已设为“无限制”/);
+ assert.match(legacy,/重要提醒渠道被降级/);
+ assert.match(rom({...miui,urgentChannelState:'ready'}),/渠道重要性已就绪/);
+ assert.match(rom({...miui,urgentChannelState:'disabled'}),/重要提醒渠道已关闭/);
+}
+async function testTransferReview(){
+ const occurredAt=new Date(2026,9,19,23,59).getTime();
+ const h=harness([make('withdrawal',{direction:'transfer',occurredAt,serviceFee:50,possibleDuplicate:true}),make('next')],true);
+ h.run("state.accounts.push({id:'bank',name:'银行卡'});delete state.transfers");
+ assert.equal(h.receive(),true);
+ assert.equal(h.els['#manageDialog'].open,true);
+ assert.equal(h.els['#entryDialog'].open,false);
+ assert.equal(h.els['#manageTitle'].textContent,'核对识别转账');
+ const fields=h.els['#manageFields'].innerHTML;
+ assert.match(fields,/转出账户<select name="from"/);assert.match(fields,/转入账户<select name="to"/);
+ assert.match(fields,/name="amount" value="12\.34"/);assert.match(fields,/name="date" value="2026-10-19"/);
+ assert.match(fields,/手续费 ¥0\.50/);assert.match(fields,/可能重复/);
+ assert.deepEqual(h.acknowledged,['withdrawal']);
+ assert.equal(h.receive(),false,'The pending expense waits for the transfer dialog');
+ assert.equal(h.run('window.autoDraftEntryId()'),'');
+ const edited={from:'alipay',to:'bank',amount:'12.50',date:'2026-10-18'};
+ await h.submitTransfer({...edited,to:'alipay'});
+ assert.match(h.els['#manageError'].textContent,/请选择两个不同账户/);
+ assert.equal(h.persisted.length,0);
+ h.failAfterPersist=true;
+ await h.submitTransfer(edited);
+ assert.equal(h.els['#manageDialog'].open,true);
+ assert.deepEqual(h.finishAttempts,[]);
+ h.failAfterPersist=false;
+ h.failFinish=true;
+ await h.submitTransfer(edited);
+ assert.equal(h.els['#manageDialog'].open,false);
+ assert.equal(h.persisted.length,1,'Retrying the form after a committed save does not append the same transfer');
+ assert.equal(h.run('state.entries.length'),0);
+ const saved={id:'auto-withdrawal',from:'alipay',to:'bank',amount:1250,date:'2026-10-18'};
+ assert.deepEqual(JSON.parse(h.run('JSON.stringify(state.transfers)')),[saved]);
+ assert.deepEqual(h.finishAttempts,[{id:'withdrawal',saved:true}]);
+ assert.deepEqual(h.completed,[]);
+ assert.equal(h.drafts[0].id,'withdrawal','The committed draft can remain queued if the completion receipt fails');
+ const restarted=h.newPage();
+ restarted.run(`state.transfers=${JSON.stringify([saved])}`);
+ assert.equal(restarted.receive(),false);
+ assert.equal(restarted.els['#manageDialog'].open,false);
+ assert.deepEqual(restarted.completed,[{id:'withdrawal',saved:true}]);
+ assert.equal(restarted.run('state.transfers.length'),1);
+ assert.equal(restarted.receive(),true);
+ assert.equal(restarted.els['#entryDialog'].open,true);
+
+ const cancelled=harness([make('cancel-transfer',{direction:'transfer'}),make('after-cancel')]);
+ cancelled.receive();
+ assert.equal(cancelled.els['#manageDialog'].open,true);
+ cancelled.els['#manageDialog'].close();
+ assert.deepEqual(cancelled.completed,[{id:'cancel-transfer',saved:false}]);
+ assert.equal(cancelled.receive(),true);
+ assert.equal(cancelled.els['#entryDialog'].open,true);
+}
+testTransferReview().then(()=>console.log('Automatic draft delivery, transfer review and recovery, ordered queue, account selection, empty notes and diagnostics checks passed'))
+ .catch(error=>{console.error(error);process.exitCode=1});

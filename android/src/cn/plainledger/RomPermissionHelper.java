@@ -21,10 +21,11 @@ import java.lang.reflect.Modifier;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import static cn.plainledger.AutoBillReviewNotification.URGENT_CHANNEL_ID;
+
 /** Reads local permission state and opens settings for the user. Never clicks system UI. */
 public final class RomPermissionHelper {
  private enum Rom { HYPER_OS, MIUI, VIVO, HUAWEI, COLOR_OS, OTHER }
- private static final String URGENT_CHANNEL_ID = "auto_bill_review_urgent";
 
  private RomPermissionHelper(){}
 
@@ -33,6 +34,7 @@ public final class RomPermissionHelper {
   PowerManager power=c.getSystemService(PowerManager.class);
   NotificationManager notifications=c.getSystemService(NotificationManager.class);
   boolean notificationsEnabled=notifications!=null&&notifications.areNotificationsEnabled();
+  String channelState=urgentChannelState(notifications,notificationsEnabled);
   Map<String,Object> result=new LinkedHashMap<>();
   result.put("manufacturer",Build.MANUFACTURER);
   result.put("brand",Build.BRAND);
@@ -45,7 +47,8 @@ public final class RomPermissionHelper {
   result.put("bgPopupAllowed",bgPopupState(c,rom));
   result.put("batteryOptimizationIgnored",power!=null&&power.isIgnoringBatteryOptimizations(c.getPackageName()));
   result.put("notificationsEnabled",notificationsEnabled);
-  result.put("urgentChannelHeadsUpReady",urgentChannelHeadsUpReady(notifications,notificationsEnabled));
+  result.put("urgentChannelState",channelState);
+  result.put("urgentChannelHeadsUpReady","ready".equals(channelState));
   result.put("canDrawOverlays",Settings.canDrawOverlays(c));
   return new JSONObject(result);
  }
@@ -86,12 +89,12 @@ public final class RomPermissionHelper {
   return false;
  }
 
- private static boolean urgentChannelHeadsUpReady(NotificationManager notifications,boolean notificationsEnabled){
-  if(!notificationsEnabled||notifications==null)return false;
-  if(Build.VERSION.SDK_INT<26)return true;
-  NotificationChannel channel=notifications.getNotificationChannel(URGENT_CHANNEL_ID);
-  if(channel==null)return true;
-  return channel.getImportance()>=NotificationManager.IMPORTANCE_HIGH;
+ private static String urgentChannelState(NotificationManager notifications,boolean notificationsEnabled){
+  if(!notificationsEnabled)return "disabled";
+  if(Build.VERSION.SDK_INT<26)return "ready";
+  NotificationChannel channel=notifications==null?null:notifications.getNotificationChannel(URGENT_CHANNEL_ID);
+  if(channel==null)return "not_created";
+  return channel.getImportance()>=NotificationManager.IMPORTANCE_HIGH?"ready":"downgraded";
  }
 
  private static String bgPopupState(Context c,Rom rom){
@@ -187,6 +190,7 @@ public final class RomPermissionHelper {
  public static boolean openNotificationSettings(Context c){
   String pkg=c.getPackageName();
   if(Build.VERSION.SDK_INT>=26){
+   AutoBillReviewNotification.ensureUrgentChannel(c);
    NotificationManager notifications=c.getSystemService(NotificationManager.class);
    if(notifications!=null&&notifications.getNotificationChannel(URGENT_CHANNEL_ID)!=null){
     if(start(c,new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)

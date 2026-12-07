@@ -20,11 +20,12 @@ final class PaymentScanSession {
  private static final Pattern BLOCKED = Pattern.compile("支付失败|付款失败|交易失败|等待支付|待支付|按住说话|切换到按住说话|发送给朋友");
  private static final Pattern PAYMENT_HINT = Pattern.compile("支付|付款|交易成功|实付|收银|收款|转账|红包|提现|账单详情|[¥￥]");
  private static final Pattern SUCCESS = Pattern.compile("支付成功|付款成功|交易成功");
- private static final Pattern AUTH_PROMPT = Pattern.compile("输入\\s*(?:支付密码|密码|验证码|口令)|请验证|正在验证|"
+ private static final Pattern AUTH_PROMPT = Pattern.compile(
+     "输入\\s*(?:[0-9０-９一二三四五六七八九十]+\\s*位\\s*)?(?:数字\\s*)?(?:支付密码|密码|验证码|口令)|请验证|正在验证|"
      + "(?m)^\\s*(?:支付密码|验证码|验证身份|身份验证|人脸识别|指纹验证|登录|口令|password|verification code|authenticate|sign in)\\s*$",
      Pattern.CASE_INSENSITIVE);
  private static final Pattern AUTH_ACTIVITY = Pattern.compile("login|password|paypwd|verify|authentication|security|fingerprint|fpauth|face(?:id|auth)", Pattern.CASE_INSENSITIVE);
- private static final Pattern PAYMENT_ACTIVITY = Pattern.compile("pay|wallet|cashier|msp|xriver|webview|remittance|luckymoney", Pattern.CASE_INSENSITIVE);
+ private static final Pattern PAYMENT_ACTIVITY = Pattern.compile("pay|wallet|cashier|msp|xriver|remittance|luckymoney", Pattern.CASE_INSENSITIVE);
  private static final Pattern LINE_BREAK = Pattern.compile("\\r?\\n");
  private static final Pattern WEB_CHROME = Pattern.compile("返回(?:上一页)?|更多|关闭|刷新");
  private final ArrayDeque<EventText> events = new ArrayDeque<>();
@@ -113,8 +114,9 @@ final class PaymentScanSession {
  synchronized String pkg() { return pkg; }
  synchronized String activity() { return activity; }
  synchronized boolean sensitiveActivity() { return sensitiveSurface || AUTH_ACTIVITY.matcher(activity).find(); }
+ static boolean isAuthText(String text) { return text != null && AUTH_PROMPT.matcher(text).find(); }
  synchronized void confirmPaymentSurface(List<String> live, List<String> recent, boolean passwordVisible) {
-  sensitiveSurface = passwordVisible || contains(live.isEmpty() ? recent : live, AUTH_PROMPT);
+  sensitiveSurface = passwordVisible || (live.isEmpty() ? recent : live).stream().anyMatch(PaymentScanSession::isAuthText);
  }
 
  synchronized void markHandled(int pageType, PaymentParser.ParsedBill bill, List<String> lines) {
@@ -180,9 +182,11 @@ final class PaymentScanSession {
   return Long.toHexString(hash);
  }
  static boolean ocrAllowed(List<String> live, List<String> recent, String activity) {
-  List<String> evidence = chromeOnly(live) ? recent : live;
-  if (AUTH_ACTIVITY.matcher(activity).find() || contains(evidence, AUTH_PROMPT) || contains(evidence, BLOCKED)) return false;
-  return live.isEmpty() && recent.isEmpty() || contains(evidence, PAYMENT_HINT) || PAYMENT_ACTIVITY.matcher(activity).find();
+  boolean chrome = chromeOnly(live);
+  List<String> evidence = chrome ? recent : live;
+  if (AUTH_ACTIVITY.matcher(activity).find() || evidence.stream().anyMatch(PaymentScanSession::isAuthText)
+      || contains(evidence, BLOCKED)) return false;
+  return chrome && recent.isEmpty() || contains(evidence, PAYMENT_HINT) || PAYMENT_ACTIVITY.matcher(activity).find();
  }
  static boolean acceptsOcr(long amount, List<String> captured, List<String> live, List<String> recent, String activity) {
   if (amount <= 0 || !ocrAllowed(live, recent, activity)) return false;
@@ -223,7 +227,7 @@ final class PaymentScanSession {
   for (String text : snapshots) if (pattern.matcher(text).find()) return true;
   return false;
  }
- private static boolean chromeOnly(List<String> snapshots) {
+ static boolean chromeOnly(List<String> snapshots) {
   for (String text : snapshots) {
    for (String row : LINE_BREAK.split(text)) {
     String trimmed = row.trim();

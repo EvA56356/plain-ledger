@@ -10,7 +10,8 @@ import java.util.regex.*;
 /** Local recognition only. Page text is never retained. */
 public final class PaymentParser {
  public static final class Result {public final long amount;public final String status;Result(long a,String s){amount=a;status=s;}}
- private static final String NUM="([0-9]{1,9}(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?)(?![0-9.,])";
+ private static final String NUMBER = "([0-9]{1,9}(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?)";
+ private static final String NUM = NUMBER + "(?![0-9.,])";
  private static final Pattern SUCCESS=Pattern.compile("支付成功|付款成功|交易成功");
  private static final Pattern EXCLUDE=Pattern.compile("退款成功|退款中|退款金额|退回金额|转账|收款成功|收钱到账|支付失败|付款失败|等待支付|待支付");
  private static final Pattern PAID=Pattern.compile("(?:实际支付(?:金额)?|实付(?:金额|款)?|支付金额|付款金额)\\s*[:：]?\\s*(?:人民币\\s*)?[¥￥]?\\s*"+NUM);
@@ -25,6 +26,11 @@ public final class PaymentParser {
  private static final Pattern CHAT_OR_SHARE=Pattern.compile("按住说话|切换到按住说话|发送给朋友");
  private static final Pattern OCR_CURRENCY_TYPO=Pattern.compile("(?m)^\\s*\\*\\s*([0-9]{1,9}\\.[0-9]{2})\\s*$");
  private static final Pattern NOTIFICATION_EXPENSE=Pattern.compile("支出|消费|向[^\\n]{1,80}付款");
+ private static final Pattern NOTIFICATION_PROMOTION = Pattern.compile("消费满|满\\s*[0-9]|可享|领券|优惠券|免邮|包邮|补贴|最高可领|低至|立减[0-9]+元?起");
+ private static final String NOTIFICATION_NUMBER = NUMBER + "(?![0-9.]|,[0-9])";
+ private static final Pattern NOTIFICATION_COMPLETED = Pattern.compile(
+     "(?:已支付(?:成功|完成)?|向[^\\r\\n，。；]{1,80}?付款(?:完成)?)\\s*[:：，,]?\\s*(?:人民币\\s*)?"
+     + "(?:[¥￥]\\s*" + NOTIFICATION_NUMBER + "(?:\\s*元)?+|" + NOTIFICATION_NUMBER + "\\s*元)(?!\\s*(?:起|即可|方可))");
  private static final Pattern INLINE_SPACE=Pattern.compile("[\\t ]+");
  private static final Pattern COMPLETED_STATUS=Pattern.compile("当前状态\\s*支付成功");
  private static final Pattern DIGIT=Pattern.compile("[0-9]");
@@ -45,6 +51,7 @@ public final class PaymentParser {
  }
  public static long parseNotification(String text){
   if(text==null||text.length()>10000||EXCLUDE.matcher(text).find())return 0;
+  if (NOTIFICATION_PROMOTION.matcher(text).find()) return choose(amounts(NOTIFICATION_COMPLETED, text)).amount;
   long paid=parse(text);if(paid>0)return paid;
   if(!NOTIFICATION_EXPENSE.matcher(text).find())return 0;
   return choose(amounts(MONEY,text)).amount;
@@ -139,19 +146,29 @@ public final class PaymentParser {
  private static final String RESULT_WORDS = "支付成功|付款成功|交易成功";
  private static final String HEADING_AMOUNT = ")(?:\\s*[:：]?\\s*(" + VALUE + "))?";
  private static final Pattern RECEIPT_HEADING = Pattern.compile("(" + RESULT_WORDS + HEADING_AMOUNT);
+ private static final Pattern RECEIPT_BOUNDARY = Pattern.compile("(?:付款方式|支付方式).*|完成|返回商家|回首页");
  private static final Pattern ALIPAY_HEADING = Pattern.compile("(" + RESULT_WORDS + "|成功转入(?:余额宝)?|转入成功" + HEADING_AMOUNT);
  private static final Pattern WALLET_HEADING = Pattern.compile("(转入成功|成功转入|转出成功|提现成功|充值成功" + HEADING_AMOUNT);
  private static final Pattern INCOMPLETE = Pattern.compile("^(?:(?:当前状态|交易状态|订单状态)\\s*[:：]?\\s*)?(?:支付失败|付款失败|交易失败|等待支付|待支付|待付款|确认付款)(?:[，,。.！!\\s].*)?$");
  private static final Pattern PENDING_REFUND = Pattern.compile("^(?:退款中|退款申请中)(?:[，,。.！!\\s].*)?$");
- private static final Pattern DIGIT_RUN = Pattern.compile("[0-9]{6,}");
- private static final Pattern EMAIL_ADDR = Pattern.compile("[^\\s@]+@[^\\s@]+\\.[^\\s@]+");
+ private static final Pattern PENDING_PAYEE = Pattern.compile("设置收款金额|待收款|等待付款|等待对方付款");
+ private static final Pattern LABEL_PADDING = Pattern.compile("(?U)^\\s+|(?<!\\s)\\s+$");
+ private static final Pattern MIXED_LABEL = Pattern.compile("收货人|收货地址|配送地址|联系电话|手机号|身份证|订单编号|交易单号|[:：].*[:：]|[\\t\\r\\n|｜]");
+ private static final Pattern EMAIL_ADDR = Pattern.compile("[\\p{L}\\p{N}.!#$%&'*+/=?^_\\x60{}~-]+@[\\p{L}\\p{N}-]+(?:\\.[\\p{L}\\p{N}-]+)+");
+ private static final Pattern ACCOUNT_DIGITS = Pattern.compile("[0-9０-９]+");
+ private static final Pattern ACCOUNT_RUN = Pattern.compile("(?U)[0-9０-９](?:[\\s\\-－−]*[0-9０-９]){5,}");
+ private static final Pattern ACCOUNT_DECORATION = Pattern.compile("(?U)[\\s\\-－−()（）*＊]+");
+ private static final Pattern SHOPPING_CTA = Pattern.compile("加入购物车|立即购买|立即抢购|去结算|加入清单");
  private static final Pattern WECHAT_ITEM = Pattern.compile("(.+?)[,，]\\s*(收入|支出)?\\s*(" + YUAN_AMOUNT + ")元");
  private static final Pattern WECHAT_FLOW = Pattern.compile("(转入零钱通-来自|零钱通转出-到|零钱充值-来自|零钱提现-到|收益-|退款|微信红包)(.*?)(收入|支出)\\s*(" + VALUE + ")");
  private static final Pattern WECHAT_PENDING_TRANSFER = Pattern.compile("已收款\\s*[,，]\\s*待入账");
+ private static final Pattern WECHAT_EXPENSE = Pattern.compile("支付成功|付款成功|消费金额|扣款金额|实付|付款方式|支付方式");
  private static final Pattern WECHAT_GROUP = Pattern.compile("(.+?)发起的群收款");
  private static final Pattern RED_PACKET_SENDER = Pattern.compile("(.+?)的红包");
  private static final Pattern RED_PACKET_SENT = Pattern.compile("红包金额\\s*(" + YUAN_AMOUNT + ")元\\s*[,，]\\s*等待对方领取");
- private static final Pattern RED_PACKET_RECEIVED = Pattern.compile("[0-9]+个红包共\\s*(" + YUAN_AMOUNT + ")元");
+ private static final Pattern RED_PACKET_CLAIMED = Pattern.compile("(?:你领取了|已领取|领取了)\\s*(" + YUAN_AMOUNT + ")元?");
+ private static final Pattern RED_PACKET_DEPOSITED = Pattern.compile("已存入零钱(?:\\s*[,，]\\s*可直接消费)?");
+ private static final Pattern RED_PACKET_RECEIVED = Pattern.compile("^1个红包共\\s*(" + YUAN_AMOUNT + ")元$");
  private static final Pattern PAYEE_ENTRY = Pattern.compile("(?:今日已收\\s*)?([0-9]{1,2}:[0-9]{1,2})\\s*收款\\s*(" + VALUE + ")");
  private static final Pattern ITEM_COUNT = Pattern.compile("共[0-9]+件");
  private static final Pattern ORDER_COUNT = Pattern.compile("共[0-9]+笔订单");
@@ -159,6 +176,7 @@ public final class PaymentParser {
  private static final Pattern TRANSFER_CONTEXT = Pattern.compile("(?:转账成功|还款成功|转入成功|转出成功|提现成功|(?:还款到|转账到|转账给|转入余额宝|余额宝转入|余额宝转出|余额宝-转出到).*)");
  private static final Pattern PEER_PREFIX = Pattern.compile("^(?:还款到|转账到|转账给|已退款到)\\s*");
  private static final Pattern UNION_FLOW = Pattern.compile("(收到转账\\s*[:：]\\s*来自|转账\\s*[:：]\\s*转给|还款\\s*[:：])\\s*(.*?)\\s*([+-]?\\s*[¥￥]\\s*[+-]?\\s*" + DECIMAL + "元?)");
+ private static final Pattern UNION_TRANSACTION_TYPE = Pattern.compile("(?:(?:交易类型|业务类型)\\s*[:：]?\\s*)?(转账|还款|收入)");
  private static final Pattern DOUYIN_PAYMENT = Pattern.compile("(?:抖音支付\\s*[（(]([^()（）]*)[）)]|.*?(抖音月付))付款\\s*(" + VALUE + ")");
  private static final Pattern BALANCE_PAID = Pattern.compile("已使用余额支付\\s*(" + YUAN_AMOUNT + ")元");
  private static final Pattern DATE_TIME = Pattern.compile("([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})\\s*([0-9]{1,2}):([0-9]{1,2})(?::([0-9]{1,2}))?");
@@ -237,7 +255,7 @@ public final class PaymentParser {
   }
   if (result == null) return null;
 
-  String merchant = field(rows, "收款方全称", "商户名称", "商家名称", "交易对方", "对方账户", "收款账号",
+  String merchant = field(rows, "收款方全称", "商户名称", "商家名称", "交易对方", "对方账户",
       "收款人", "收款方", "商户", "商家", "店铺", "付款人", "活动名称", "商品名称", "商品订单");
   if (merchant.isEmpty()) merchant = result.merchant;
   String method = field(rows, "付款方式", "支付方式", "转入方式", "转出方式", "充值方式", "到账账户", "付款卡");
@@ -260,17 +278,27 @@ public final class PaymentParser {
   return out;
  }
 
- private static String sanitizeLabel(String raw) {
-  if (raw == null || raw.isEmpty()) return "";
-  String s = EMAIL_ADDR.matcher(raw).replaceAll("***");
-  Matcher m = DIGIT_RUN.matcher(s);
-  StringBuffer sb = new StringBuffer();
-  while (m.find()) {
-   String digits = m.group();
-   m.appendReplacement(sb, digits.length() > 4 ? "****" + digits.substring(digits.length() - 4) : "****");
+ public static String sanitizeLabel(String raw) {
+  if (raw == null) return "";
+  String label = LABEL_PADDING.matcher(raw).replaceAll("");
+  if (label.isEmpty() || label.length() > 36 || MIXED_LABEL.matcher(raw).find()) return "";
+
+  Matcher email = EMAIL_ADDR.matcher(label);
+  if (email.find()) {
+   label = email.replaceAll("***");
+   if (label.codePoints().noneMatch(Character::isLetterOrDigit)) return "";
   }
-  m.appendTail(sb);
-  return sb.toString();
+  if (ACCOUNT_DIGITS.matcher(ACCOUNT_DECORATION.matcher(label).replaceAll("")).matches()) return "";
+  Matcher account = ACCOUNT_RUN.matcher(label);
+  if (!account.find()) return label;
+  if (label.codePoints().noneMatch(Character::isLetter)) return "";
+
+  StringBuffer redacted = new StringBuffer();
+  do {
+   String digits = ACCOUNT_DECORATION.matcher(account.group()).replaceAll("");
+   account.appendReplacement(redacted, "****" + digits.substring(digits.length() - 4));
+  } while (account.find());
+  return account.appendTail(redacted).toString();
  }
 
  public static long parseAmountCents(String raw) {
@@ -288,16 +316,11 @@ public final class PaymentParser {
  }
 
  private static Candidate wechat(int pageType, List<String> rows) {
-  if (pageType == 203) {
-   for (String row : rows) if (WECHAT_PENDING_TRANSFER.matcher(row).find()) return null;
-  }
+  if (pageType == 203 && finds(rows, WECHAT_PENDING_TRANSFER)) return null;
+  if ((pageType == 204 || pageType == 205) && finds(rows, PENDING_PAYEE)) return null;
   if (pageType == 253) {
-   Candidate packet = firstMatch(rows, RED_PACKET_SENT, EXPENSE);
-   if (packet == null) packet = firstMatch(rows, RED_PACKET_RECEIVED, INCOME);
-   if (packet != null) {
-    packet.merchant = firstGroup(rows, RED_PACKET_SENDER);
-    return packet;
-   }
+   Candidate packet = redPacket(rows);
+   if (packet != null) return packet;
   }
   for (String row : rows) {
    Matcher flow = WECHAT_FLOW.matcher(row);
@@ -307,17 +330,40 @@ public final class PaymentParser {
    }
   }
   String direction = EXPENSE;
-  if (pageType == 203 || pageType == 251 || pageType == 252) direction = TRANSFER;
-  if (pageType == 204 || pageType == 205 || pageType == 253) direction = INCOME;
+  boolean wallet = pageType == 251 || pageType == 252;
+  if (pageType == 203 || wallet) direction = TRANSFER;
+  if (pageType == 204 || pageType == 253) direction = INCOME;
+  if (pageType == 205) {
+   boolean collecting = has(rows, "收款", "收款记录", "收款成功", "已收到") || matches(rows, PAYEE_ENTRY);
+   if (has(rows, "退款", "退款详情", "收入")) direction = INCOME;
+   else if (has(rows, "转账", "微信转账", "转账详情")) direction = TRANSFER;
+   else if (collecting && !finds(rows, WECHAT_EXPENSE)) direction = INCOME;
+  }
   direction = contextDirection(rows, direction);
   Candidate found = labeled(rows, INCOME, "已收到", "收入", "收款金额", "实收金额");
-  if (found == null && pageType == 203) found = labeled(rows, INCOME, "退款金额", "实退金额", "已退款");
-  if (found == null) found = labeled(rows, direction, "转账金额", "转入金额", "转出金额", "提现金额");
+  if (found == null && (pageType == 203 || pageType == 205)) found = labeled(rows, INCOME, "退款金额", "实退金额", "已退款");
+  if (found == null) {
+   String transferDirection = pageType == 205 && EXPENSE.equals(direction) ? TRANSFER : direction;
+   found = labeled(rows, transferDirection, "转账金额", "转入金额", "转出金额", "提现金额");
+  }
   if (found == null) found = labeled(rows, EXPENSE, "已支付", "支出");
-  if (found == null && (pageType == 251 || pageType == 252)) found = successWindow(rows, WALLET_HEADING, direction);
+  if (found == null && pageType == 205 && EXPENSE.equals(direction)) found = labeled(rows, EXPENSE, "消费金额", "扣款金额");
+  if (found == null && wallet) found = successWindow(rows, WALLET_HEADING, direction);
   if (found == null && (pageType == 204 || pageType == 205)) found = payee(rows, false);
-  if (found == null && (pageType == 201 || pageType == 202 || pageType == 205)) found = wechatItem(rows);
-  if (found == null) found = checkout(rows, direction, pageType != 205 || has(rows, "账单详情", "收款", "收款记录"));
+  if (found == null && (pageType == 201 || pageType == 202 || pageType == 205)) {
+   found = wechatItem(rows, pageType == 205 ? direction : EXPENSE);
+  }
+  if (found == null) {
+   boolean allowBare = true;
+   if (pageType == 201) {
+    allowBare = !finds(rows, SHOPPING_CTA) && has(rows, "账单详情", "零钱明细", "当前状态", "交易单号", "支付时间");
+   } else if (pageType == 205) {
+    allowBare = has(rows, "账单详情", "收款", "收款记录");
+   } else if (pageType == 253 || wallet && matches(rows, WALLET_HEADING)) {
+    allowBare = false;
+   }
+   found = checkout(rows, direction, allowBare);
+  }
   if (found != null) {
    if (pageType == 206) found.merchant = firstGroup(rows, WECHAT_GROUP);
    if (pageType == 253) found.merchant = firstGroup(rows, RED_PACKET_SENDER);
@@ -325,14 +371,35 @@ public final class PaymentParser {
   return found;
  }
 
- private static Candidate wechatItem(List<String> rows) {
+ private static Candidate redPacket(List<String> rows) {
+  Candidate packet = firstMatch(rows, RED_PACKET_SENT, EXPENSE);
+  if (packet == null) packet = firstMatch(rows, RED_PACKET_CLAIMED, INCOME);
+  for (int i = 1; packet == null && i < rows.size(); i++) {
+   if (RED_PACKET_DEPOSITED.matcher(rows.get(i)).matches()) {
+    packet = amount(standaloneValueAt(rows, i - 1, AMOUNT_VALUE), INCOME);
+   }
+  }
+  if (packet == null) packet = firstMatch(rows, RED_PACKET_RECEIVED, INCOME);
+  if (packet != null) packet.merchant = firstGroup(rows, RED_PACKET_SENDER);
+  return packet;
+ }
+
+ private static Candidate wechatItem(List<String> rows, String direction) {
+  if (finds(rows, SHOPPING_CTA)) return null;
+  boolean billContext = has(rows, "账单详情", "零钱明细", "支付成功", "付款成功", "交易成功");
   for (String row : rows) {
    Matcher item = WECHAT_ITEM.matcher(row);
    if (!item.matches() || AUXILIARY_LABEL.matcher(item.group(1).trim()).matches()) continue;
    String raw = item.group(3);
-   boolean income = "收入".equals(item.group(2)) || (item.group(2) == null
-       && (item.group(1).contains("退款") || raw.indexOf('+') >= 0));
-   Candidate found = amount(raw, income ? INCOME : EXPENSE);
+   String label = item.group(2);
+   boolean refund = item.group(1).contains("退款");
+   boolean credit = raw.indexOf('+') >= 0;
+   boolean debit = raw.indexOf('-') >= 0;
+   if (label == null && !credit && !debit && !refund && !billContext) continue;
+   String kind = direction;
+   if ("收入".equals(label) || label == null && (refund || credit)) kind = INCOME;
+   else if ("支出".equals(label) || debit) kind = EXPENSE;
+   Candidate found = amount(raw, kind);
    if (found != null) { found.merchant = item.group(1).trim(); return found; }
   }
   return null;
@@ -367,6 +434,7 @@ public final class PaymentParser {
  }
 
  private static Candidate payee(List<String> rows, boolean allowBare) {
+  if (finds(rows, PENDING_PAYEE)) return null;
   for (String row : rows) {
    Matcher entry = PAYEE_ENTRY.matcher(row);
    if (!entry.matches()) continue;
@@ -378,7 +446,11 @@ public final class PaymentParser {
  }
 
  private static Candidate unionPay(int pageType, List<String> rows) {
-  String direction = contextDirection(rows, pageType == 503 || pageType == 504 ? TRANSFER : EXPENSE);
+  String transactionType = firstGroup(rows, UNION_TRANSACTION_TYPE);
+  String fallback = pageType == 503 || pageType == 504 ? TRANSFER : EXPENSE;
+  if ("收入".equals(transactionType)) fallback = INCOME;
+  else if (!transactionType.isEmpty()) fallback = TRANSFER;
+  String direction = contextDirection(rows, fallback);
   for (String row : rows) {
    Matcher transfer = UNION_FLOW.matcher(row);
    if (transfer.matches()) {
@@ -387,9 +459,14 @@ public final class PaymentParser {
    }
   }
   Candidate found = labeled(rows, INCOME, "收款金额", "退款金额");
-  if (found == null) found = labeled(rows, direction, "交易金额", "消费金额", "扣款金额", "转账金额", "还款金额");
+  if (found == null) found = labeled(rows, EXPENSE, "消费金额", "扣款金额");
+  if (found == null) found = labeled(rows, direction, "交易金额");
+  if (found == null) found = labeled(rows, TRANSFER, "转账金额", "还款金额");
   if (found == null) found = firstMatch(rows, BALANCE_PAID, EXPENSE);
-  return found != null ? found : checkout(rows, direction, true);
+  if (found != null) return found;
+  if (transactionType.isEmpty() && finds(rows, SUCCESS)
+      && !matches(rows, TRANSFER_CONTEXT) && !matches(rows, INCOME_CONTEXT)) direction = EXPENSE;
+  return checkout(rows, direction, true);
  }
 
  private static Candidate douyin(List<String> rows) {
@@ -404,18 +481,19 @@ public final class PaymentParser {
  }
 
  private static Candidate orderDetail(List<String> rows, boolean detail) {
+  if (matches(rows, PENDING_REFUND)) return null;
   String direction = contextDirection(rows, EXPENSE);
   Candidate found = INCOME.equals(direction) ? refund(rows) : null;
   if (found == null) found = labeled(rows, direction, "还款金额", "交易金额", "订单实付");
   if (found == null) found = checkout(rows, direction, false);
   if (found == null) found = labeled(rows, INCOME, "退款金额", "实退金额", "实际退款", "收款金额", "收入");
-  if (found == null && detail) found = standalone(rows, 0, rows.size(), direction);
+  if (found == null && detail && !matches(rows, RECEIPT_HEADING)) found = standalone(rows, 0, rows.size(), direction);
   if (found != null && found.merchant.isEmpty()) found.merchant = titleMerchant(rows, rows.indexOf("订单详情"));
   return found;
  }
 
  private static Candidate refund(List<String> rows) {
-  for (String row : rows) if (PENDING_REFUND.matcher(row).matches()) return null;
+  if (matches(rows, PENDING_REFUND)) return null;
   Candidate found = labeled(rows, INCOME, "退款金额", "实退金额", "实际退款", "退款成功", "已全额退款", "已退款", "退款");
   if (found == null && has(rows, "退款详情", "退款", "已退款", "已全额退款", "退款成功", "退款到账")) {
    found = standalone(rows, 0, rows.size(), INCOME);
@@ -428,18 +506,21 @@ public final class PaymentParser {
  }
 
  private static Candidate checkout(List<String> rows, String direction, boolean allowBare) {
-  Candidate found = successWindow(rows, RECEIPT_HEADING, direction);
-  if (found == null) found = paid(rows, direction);
-  if (found == null && allowBare) found = standalone(rows, 0, rows.size(), direction);
-  return found;
+  return successWindow(rows, RECEIPT_HEADING, direction, true, allowBare);
  }
 
  private static Candidate successWindow(List<String> rows, Pattern heading, String direction) {
+  return successWindow(rows, heading, direction, false, false);
+ }
+
+ private static Candidate successWindow(List<String> rows, Pattern heading, String direction,
+                                        boolean allowPaidFallback, boolean allowBare) {
+  int firstHeading = rows.size();
   for (int i = 0; i < rows.size(); i++) {
    Matcher matched = heading.matcher(rows.get(i));
    if (!matched.matches()) continue;
+   firstHeading = Math.min(firstHeading, i);
    String kind = heading == WALLET_HEADING || matched.group(1).contains("转入") ? TRANSFER : direction;
-   if (matched.group(2) != null) return amount(matched.group(2), kind);
    int end = Math.min(i + 6, rows.size());
    for (int j = i + 1; j < end; j++) {
     if (heading.matcher(rows.get(j)).matches()) { end = j; break; }
@@ -448,12 +529,25 @@ public final class PaymentParser {
     String paidValue = paidValueAt(rows, j, end);
     if (paidValue != null) return amount(paidValue, kind);
    }
+   if (matched.group(2) != null) return amount(matched.group(2), kind);
+
+   long bareCents = 0;
    for (int j = i + 1; j < end; j++) {
+    String row = rows.get(j);
+    if (RECEIPT_BOUNDARY.matcher(row).matches() || AUXILIARY.matcher(row).matches()
+        || AUXILIARY_LABEL.matcher(row).matches()) break;
     String value = standaloneValueAt(rows, j, AMOUNT_VALUE);
-    if (value != null) return amount(value, kind);
+    if (value == null) continue;
+    long cents = parseAmountCents(value);
+    if (cents == 0 || (bareCents > 0 && cents != bareCents)) return null;
+    bareCents = cents;
    }
+   if (bareCents > 0) return new Candidate(bareCents, kind);
   }
-  return null;
+  if (!allowPaidFallback) return null;
+  Candidate found = paid(rows, direction);
+  // Search before the first heading for a bare bill-detail amount.
+  return found != null || !allowBare ? found : standalone(rows, 0, firstHeading, direction);
  }
 
  private static Candidate standalone(List<String> rows, int start, int end, String direction) {
@@ -575,15 +669,25 @@ public final class PaymentParser {
   return false;
  }
 
+ private static boolean finds(List<String> rows, Pattern pattern) {
+  for (String row : rows) if (pattern.matcher(row).find()) return true;
+  return false;
+ }
+
  private static boolean has(List<String> rows, String... labels) {
   for (String label : labels) if (rows.contains(label)) return true;
   return false;
  }
 
  private static long receiptTime(List<String> rows, String direction) {
-  String value = INCOME.equals(direction)
-      ? field(rows, "退款时间", "到账时间", "收款时间", "交易时间", "付款时间", "支付时间", "订单时间", "创建时间", "下单时间", "申请时间", "提现时间", "转账时间")
-      : field(rows, "交易时间", "付款时间", "支付时间", "订单时间", "收款时间", "到账时间", "退款时间", "创建时间", "下单时间", "申请时间", "提现时间", "转账时间");
+  String value;
+  if (TRANSFER.equals(direction)) {
+   value = field(rows, "提现时间", "转账时间", "到账时间", "交易时间", "付款时间", "支付时间", "订单时间", "创建时间", "下单时间", "申请时间");
+  } else if (INCOME.equals(direction)) {
+   value = field(rows, "退款时间", "到账时间", "收款时间", "交易时间", "付款时间", "支付时间", "订单时间", "创建时间", "下单时间", "申请时间", "提现时间", "转账时间");
+  } else {
+   value = field(rows, "交易时间", "付款时间", "支付时间", "订单时间", "收款时间", "到账时间", "退款时间", "创建时间", "下单时间", "申请时间", "提现时间", "转账时间");
+  }
   if (UNIX_SECONDS.matcher(value).matches()) return Long.parseLong(value) * 1000L;
   long time = timestamp(value);
   if (time != 0) return time;
@@ -597,7 +701,9 @@ public final class PaymentParser {
  private static long timestamp(String raw) {
   if (raw.indexOf(':') < 0 && raw.indexOf('：') < 0 && raw.indexOf('点') < 0 && raw.indexOf('时') < 0) return 0;
   String value = raw.replace('年', '-').replace('月', '-').replace('日', ' ').replace('：', ':')
-      .replace('点', ':').replace('时', ':').replace('分', ':').replace("秒", "");
+      .replace('点', ':').replace('时', ':');
+  if (value.endsWith("分")) value = value.substring(0, value.length() - 1);
+  value = value.replace('分', ':').replace("秒", "");
   try {
    Matcher date = DATE_TIME.matcher(value);
    if (date.matches()) {
