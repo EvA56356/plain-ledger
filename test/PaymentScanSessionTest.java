@@ -25,6 +25,11 @@ public class PaymentScanSessionTest {
   check(!s.accepts(first, "com.tencent.mm", 5100), "Returning to same activity is a new session");
   check(!s.active(21000), "Idle polling is bounded");
   check(!PaymentScanSession.supported("chat.app") && PaymentScanSession.supported("com.eg.android.AlipayGphone"), "Allowlist boundary");
+  for (String pkg : text("com.tencent.mm", "com.eg.android.AlipayGphone", "com.unionpay", "com.taobao.taobao", "com.tmall.wireless",
+      "com.ss.android.ugc.aweme", "com.ss.android.ugc.aweme.lite", "com.ss.android.ugc.live", "com.sankuai.meituan",
+      "com.sankuai.meituan.takeoutnew", "com.jingdong.app.mall", "com.jd.jrapp", "com.xunmeng.pinduoduo")) {
+   check(PaymentScanSession.supported(pkg), "The session watches " + pkg);
+  }
   java.util.List<String> success = java.util.Arrays.asList("支付成功\n¥12.34");
   check(PaymentScanSession.resolve(java.util.Collections.emptyList(),success).amount == 1234, "Event-only receipt still works");
   check(PaymentScanSession.resolve(java.util.Arrays.asList("支付成功"),success).amount == 1234, "Event amount fills incomplete success window");
@@ -58,6 +63,8 @@ public class PaymentScanSessionTest {
   check(PaymentScanSession.resolve(empty,storm.recent(77,3110)).amount==0,"A newer failure clears the strong success and itself survives a storm");
   storm.remember(77,"支付成功\n¥18.88",3120);
   check(PaymentScanSession.resolve(empty,storm.recent(77,3130)).amount==1888,"A later complete success supersedes earlier failure evidence");
+  storm.remember(77,"支付成功\n¥22.02",3131);
+  check(PaymentScanSession.resolve(empty,storm.recent(77,3132)).amount==2202,"The latest complete receipt wins when two payments reuse one window");
   storm.remember(78,"支付成功\n¥22.22",3140);storm.remember(77,"支付失败",3150);
   check(PaymentScanSession.resolve(empty,storm.recent(78,3160)).amount==2222,"A different window's failure cannot clear a receipt");
   long expired=storm.token();storm.observe("com.tencent.mm","WalletOrderInfoNewUI",20000);
@@ -66,6 +73,18 @@ public class PaymentScanSessionTest {
   check(!PaymentScanSession.ocrAllowed(text("微信首页\n通讯录\n发现"),empty,"LauncherUI"),"Readable home pages do not continuously run OCR");
   check(!PaymentScanSession.ocrAllowed(text("朋友讨论支付\n按住说话"),empty,"LauncherUI"),"Payment words in chat do not permit OCR");
   check(PaymentScanSession.ocrAllowed(text("订单详情"),empty,"WalletOrderInfoNewUI"),"A payment Activity can contain partially exposed receipt text");
+  java.util.List<String> webChrome = text("返回\n更多");
+  check(PaymentScanSession.ocrAllowed(webChrome,empty,"com.tencent.mm.plugin.webview.ui.tools.WebViewUI"),"A partial WebView shell remains eligible for OCR");
+  check(PaymentScanSession.resolve(webChrome,success).amount==1234,"WebView chrome allows a fresh receipt event to supply the amount");
+  check(!PaymentScanSession.ocrAllowed(webChrome,text("支付失败"),"WebViewUI"),"A current failure still blocks OCR through WebView chrome");
+  check(PaymentScanSession.ocrAllowed(text("支付成功\n¥19.90\n¥25.00"),empty,"WebViewUI"),"Two amounts alone do not block a screenshot");
+  PaymentScanSession web = new PaymentScanSession();
+  web.observe("com.tencent.mm","WebViewUI",7,0); web.window(7);
+  web.remember(7,"支付成功\n¥12.34\n交易时间\n2026-01-02 03:04:05",10);
+  web.markHandled(1234,webChrome);
+  check(web.pageHandled(webChrome,web.recent(7,11)),"The fallback event supplies the fingerprint when live text is only WebView chrome");
+  web.remember(7,"支付成功\n¥12.34\n交易时间\n2026-01-02 03:04:42",12);
+  check(!web.pageHandled(webChrome,web.recent(7,13)),"A same-amount WebView receipt with fresh event text remains eligible");
   check(PaymentScanSession.ocrAllowed(text("交易成功"),empty,"LauncherUI"),"A transaction-success clue permits OCR for a hidden amount");
   check(!PaymentScanSession.ocrAllowed(empty,text("支付失败"),"WalletOrderInfoNewUI"),"A rootless failed payment cannot authorize screenshots");
   java.util.List<String> partial=text("支付成功\n付款方式");
@@ -81,7 +100,8 @@ public class PaymentScanSessionTest {
   check(!PaymentScanSession.acceptsOcr(1234,partial,partial,text("支付失败"),"WalletOrderInfoNewUI"),"A stale partial root cannot override a new failure event");
   PaymentScanSession handled=new PaymentScanSession();handled.observe("com.tencent.mm","WalletOrderInfoNewUI",0);handled.window(77);handled.markHandled(1234,partial);
   check(handled.pageHandled(partial,empty),"An already delivered OCR page stops repeated screenshots");
-  check(handled.pageHandled(empty,empty),"Temporarily missing roots must not reopen an already handled page");
+  check(!handled.pageHandled(empty,empty),"A missing root leaves room to identify a new receipt by OCR");
+  check(handled.pageHandled(partial,empty),"The same visible receipt still has its fingerprint when the root returns");
   check(!handled.pageHandled(text("支付成功\n¥19.90"),empty),"A genuinely different amount remains eligible");
   handled.markHandled(1234,empty);
   check(!handled.pageHandled(empty,text("支付失败")),"A newer rootless failure clears the handled page identity");
@@ -91,19 +111,22 @@ public class PaymentScanSessionTest {
   check(handled.pageHandled(partial,empty),"Idle watch renewal does not resubmit the same handled page");
   handled.window(78);
   check(!handled.pageHandled(partial,empty),"A replaced window clears handled-page suppression");
+  fingerprintScenarios();
   PaymentScanSession auth=new PaymentScanSession();
   auth.observe("com.tencent.mm","WalletPasswordActivity",7,0);auth.window(7);
   check(auth.sensitiveActivity(),"A matching authentication Activity remains protected");
   auth.observe("com.tencent.mm","",8,100);auth.window(8);
-  check(auth.activity().isEmpty()&&auth.sensitiveActivity(),"A replacement window drops the stale Activity name but keeps an unknown-auth boundary");
+  check(auth.activity().isEmpty()&&!auth.sensitiveActivity(),"A replacement window releases the vanished authentication Activity");
   auth.confirmPaymentSurface(empty,empty,false);
-  check(auth.sensitiveActivity(),"A rootless unknown replacement cannot authorize OCR merely by changing window ID");
+  check(!auth.sensitiveActivity(),"A rootless replacement can continue without a completed receipt or Activity event");
   auth.confirmPaymentSurface(text("请输入支付密码"),success,false);
   check(auth.sensitiveActivity(),"A current authentication prompt overrides old successful events");
   auth.confirmPaymentSurface(success,empty,true);
   check(auth.sensitiveActivity(),"Visible password fields override receipt-like text");
+  auth.confirmPaymentSurface(webChrome,empty,false);
+  check(!auth.sensitiveActivity(),"Dismissing the password field in the same window immediately releases authentication");
   auth.confirmPaymentSurface(success,empty,false);
-  check(!auth.sensitiveActivity(),"A current completed receipt releases only the stale authentication hint");
+  check(!auth.sensitiveActivity(),"A current completed receipt is readable after authentication");
   auth.observe("com.tencent.mm","WalletPasswordActivity",9,200);auth.window(9);
   auth.observe("com.tencent.mm","WalletPasswordActivity",10,300);auth.window(10);
   auth.confirmPaymentSurface(success,empty,false);
@@ -122,5 +145,42 @@ public class PaymentScanSessionTest {
   auth.observe("com.tencent.mm","WalletOrderInfoNewUI",15,800);
   check(!auth.sensitiveActivity(),"A new explicit non-authentication Activity establishes its own window identity");
   System.out.println(checks+" observation, window ownership, event-storm, OCR freshness and delivery suppression scenarios passed");
+ }
+
+ private static void fingerprintScenarios() {
+  String pkg = "com.tencent.mm";
+  String activity = "com.tencent.mm.plugin.wallet_core.ui.WalletOrderInfoNewUI";
+  java.util.List<String> first = text("已支付¥12.34", "商户名称", "示例店", "交易时间", "2026-01-02 03:04:05");
+  java.util.List<String> second = text("已支付¥12.34", "商户名称", "示例店", "交易时间", "2026-01-02 03:04:42");
+  java.util.List<String> changedAmount = text("已支付¥15.00", "商户名称", "示例店", "交易时间", "2026-01-02 03:04:42");
+  PaymentParser.ParsedBill a = PaymentParser.parse(202,pkg,first), b = PaymentParser.parse(202,pkg,second);
+  PaymentParser.ParsedBill changed = PaymentParser.parse(202,pkg,changedAmount);
+  PaymentScanSession session = new PaymentScanSession();
+  session.observe(pkg,activity,7,1000); session.window(7);
+  session.markHandled(202,a,first);
+  check(session.pageHandled(202,a,first),"One page with an identical bill fingerprint suppresses repeat presentation");
+  check(!session.pageHandled(202,b,second),"A second same-amount payment less than 90 seconds later is eligible when its time changes");
+  check(!session.pageHandled(202,a,first),"A changed fingerprint releases the previous fingerprint");
+  session.markHandled(202,b,second);
+  long watch = session.token();
+  session.observe(pkg,activity,7,17000);
+  check(!session.accepts(watch,pkg,17001),"Refreshing the watch does not inherit callbacks from the old generation");
+  check(session.pageHandled(202,b,second),"The same bill in the same window remains suppressed across a watch renewal");
+  check(!session.pageHandled(202,changed,changedAmount),"A changed amount in the same Activity is eligible after watch renewal");
+  session.markHandled(202,b,second);
+  check(!session.pageHandled(202,b.amountCents,"另一家商户",second),"A change in parsed merchant changes the fingerprint");
+  session.markHandled(202,b,second);
+  check(!session.pageHandled(201,b,second),"A change in page type releases the fingerprint in the same Activity");
+  session.markHandled(202,b,second);
+  session.pageHandled(202,(PaymentParser.ParsedBill)null,text("返回","更多"));
+  check(!session.pageHandled(202,b,second),"A changed surface releases the fingerprint even before a new bill is readable");
+  session.markHandled(202,b,second);
+  session.observe(pkg,"com.tencent.mm.ui.LauncherUI",7,17200);
+  session.observe(pkg,activity,7,17300);
+  check(!session.pageHandled(202,b,second),"Leaving the page releases an identical receipt when re-entering");
+  session.markHandled(202,b,second);
+  session.stop();
+  session.observe(pkg,activity,7,17400);
+  check(!session.pageHandled(202,b,second),"Leaving the app releases an identical receipt on return");
  }
 }

@@ -1,7 +1,7 @@
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
  android:description="@string/auto_bill_description"
- android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewTextChanged|typeWindowsChanged|typeViewScrolled"
+ android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
 
- android:accessibilityFeedbackType="feedbackGeneric" android:notificationTimeout="80"
- android:canTakeScreenshot="true" android:canRetrieveWindowContent="true" android:accessibilityFlags="flagReportViewIds|flagIncludeNotImportantViews|flagRetrieveInteractiveWindows"
- android:settingsActivity="cn.plainledger.MainActivity" android:isAccessibilityTool="false"/>
+ android:accessibilityFeedbackType="feedbackGeneric" android:notificationTimeout="10"
+ android:canTakeScreenshot="true" android:canRetrieveWindowContent="true" android:accessibilityFlags="flagDefault|flagIncludeNotImportantViews|flagReportViewIds|flagRetrieveInteractiveWindows"
+ android:settingsActivity="cn.plainledger.MainActivity" android:isAccessibilityTool="true"/>

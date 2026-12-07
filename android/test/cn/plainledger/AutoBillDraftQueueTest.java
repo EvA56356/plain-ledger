@@ -32,15 +32,36 @@ public class AutoBillDraftQueueTest {
   assertTrue(AutoBillDrafts.discard(context,pending().getString("id")));assertEquals("null",AutoBillDrafts.peek(context));
  }
 
- @Test public void channelsDeduplicatePendingAndRecentlyDeliveredPayments()throws Exception{
+ @Test public void channelsMergeWithinWindowAndSoftFlagSubsequentPayments()throws Exception{
   AutoBillDrafts.Offer first=AutoBillDrafts.offer(context,1234,"微信","页面文字",false);
   AutoBillDrafts.Offer duplicate=AutoBillDrafts.offer(context,1234,"微信","本地 OCR",false);
   assertFalse(duplicate.fresh);assertFalse(duplicate.queued);assertEquals(1,duplicate.pendingCount);assertEquals(first.draft.getString("id"),duplicate.draft.getString("id"));
   assertTrue(AutoBillDrafts.acknowledge(context,first.draft.getString("id")));
   assertEquals(first.draft.getString("id"),pending().getString("id"));
   assertTrue(AutoBillDrafts.complete(context,first.draft.getString("id"),true));
-  assertNull(AutoBillDrafts.offer(context,1234,"微信","支付通知",false));
+  AutoBillDrafts.Offer softDup=AutoBillDrafts.offer(context,1234,"微信","支付通知",false);
+  assertNotNull(softDup);assertTrue(softDup.fresh);assertTrue(softDup.draft.optBoolean("possibleDuplicate"));
+  assertNotEquals(first.draft.getString("id"),softDup.draft.getString("id"));
   assertNotNull(AutoBillDrafts.offer(context,1234,"支付宝","支付通知",false));
+ }
+
+ @Test public void newOfferReturnsNewDraftEvenWhenOlderDraftWaitsAtHead()throws Exception{
+  AutoBillDrafts.Offer first=AutoBillDrafts.offer(context,1234,"微信","页面文字",false);
+  AutoBillDrafts.Offer second=AutoBillDrafts.offer(context,990,"支付宝","页面文字",false);
+  assertEquals(990,second.draft.getLong("amount"));
+  assertEquals(first.draft.getString("id"),pending().getString("id"));
+  assertTrue(AutoBillDrafts.bringToFront(context,second.draft.getString("id")));
+  assertEquals(990,pending().getLong("amount"));
+ }
+
+ @Test public void quickConfirmedDraftSurfacesFirst()throws Exception{
+  AutoBillDrafts.Offer first=AutoBillDrafts.offer(context,1234,"微信","页面文字",false);
+  AutoBillDrafts.Offer second=AutoBillDrafts.offer(context,550,"支付宝","页面文字",false);
+  String secondId=second.draft.getString("id");
+  assertTrue(AutoBillDrafts.confirmQuickSave(context,secondId,550,"支付宝 · 咖啡","餐饮","expense"));
+  assertEquals(secondId,pending().getString("id"));
+  assertTrue(pending().optBoolean("quickConfirmed"));
+  assertNotEquals(first.draft.getString("id"),pending().getString("id"));
  }
 
  @Test public void waitingLegacyDraftDoesNotExpireWhenANewPaymentArrives()throws Exception{

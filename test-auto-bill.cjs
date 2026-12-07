@@ -78,4 +78,41 @@ for(const failure of ['failAck','throwAck']){
  assert.match(h.run('autoBillStatusText({enabled:false,systemEnabled:true,connected:true})'),/应用内识别已暂停/);
  assert.match(h.run('autoBillStatusText({enabled:true,systemEnabled:true,connected:false})'),/服务未连接/);
 }
+{
+ const h=harness([make('with-merchant',{source:'微信',merchant:'瑞幸咖啡',possibleDuplicate:true,direction:'expense'})]);
+ h.receive();
+ assert.equal(h.fields.note.value,'微信 · 瑞幸咖啡');
+ assert.match(h.els['#entryError'].textContent,/2 分钟内已有同额账单/);
+ h.save();
+ assert.equal(h.drafts.length,0);
+}
+{
+ const h=harness([make('quick-1',{source:'支付宝',amount:2850,merchant:'示例便利店',note:'支付宝 · 示例便利店',category:'餐饮',direction:'expense',quickConfirmed:true})]);
+ h.receive();
+ assert.equal(h.opened,0,'Quick-confirmed draft commits silently without opening entry dialog');
+ assert.deepEqual(h.completed,[{id:'quick-1',saved:true}]);
+ assert.equal(h.run('state.entries.length'),1);
+ assert.equal(h.run('state.entries[0].id'),'auto-quick-1');
+ assert.equal(h.run('state.entries[0].amount'),2850);
+ assert.equal(h.run('state.entries[0].category'),'food');
+}
+{
+ const h=harness([make('quick-dup',{source:'支付宝',amount:2850,quickConfirmed:true})]);
+ h.run("state.entries.push({id:'auto-quick-dup',amount:2850})");
+ h.receive();
+ assert.equal(h.opened,0);
+ assert.equal(h.run('state.entries.length'),1,'Already committed quick-confirmed draft stays idempotent');
+ assert.deepEqual(h.completed,[{id:'quick-dup',saved:true}]);
+}
+{
+ const h=harness([make('quick-missing-cat',{source:'支付宝',amount:1800,direction:'income',quickConfirmed:true})]);
+ h.run("Android.fallbackQuickDraftToReview=(id)=>{}");
+ h.receive();
+ assert.equal(h.opened,1,'Quick draft without matching category falls back to review dialog');
+}
+{
+ const h=harness([]);
+ assert.doesNotThrow(()=>h.run('autoBillSettings()'));
+ assert.match(h.run('autoBillRomHtml({romPermissions:{isMiuiOrHyperOs:true,romName:"HyperOS",bgPopupAllowed:"denied",batteryOptimizationIgnored:false,notificationsEnabled:true,urgentChannelHeadsUpReady:true}})'),/小米 \/ HyperOS 专属权限自检/);
+}
 console.log('Automatic draft delivery, persistent review lifecycle, stable save recovery, ordered queue, edit preservation, acknowledgement/completion retries, cancellation, dates and diagnostics checks passed');
