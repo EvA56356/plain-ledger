@@ -157,12 +157,27 @@ def unsafe_member(name):
             or path.suffix.lower() in PRIVATE_SUFFIXES)
 
 
+def source_assets(source_root):
+    assets = {}
+    web_count = 0
+    for tree in ('web', 'android/assets'):
+        root = Path(source_root) / tree
+        current = {p.relative_to(root).as_posix(): p for p in root.rglob('*') if p.is_file()}
+        if tree == 'web':
+            if not current or 'app.js' not in current:
+                raise ValueError('source WebView assets are missing')
+            web_count = len(current)
+        if set(current) & set(assets):
+            raise ValueError('source asset filenames conflict between controlled directories')
+        if any(('assets/' + name).startswith(MODEL_PREFIX) or 'assets/' + name in PROFILE_ASSETS for name in current):
+            raise ValueError('source assets overlap generated OCR or profile assets')
+        assets.update(current)
+    return assets, web_count
+
+
 def verify_contents(apk, source_root, build_type, config):
-    web_root = Path(source_root) / 'web'
-    web = {p.relative_to(web_root).as_posix(): p for p in web_root.rglob('*') if p.is_file()}
-    if not web or 'app.js' not in web:
-        raise ValueError('source WebView assets are missing')
-    for tree in ('web', 'android/src'):
+    source, _web_count = source_assets(source_root)
+    for tree in ('web', 'android/assets', 'android/src'):
         for path in (Path(source_root) / tree).rglob('*'):
             if path.is_file() and any(marker in path.read_bytes() for marker in FORBIDDEN_MARKERS):
                 raise ValueError('production source contains a test fixture or hook')
@@ -177,12 +192,12 @@ def verify_contents(apk, source_root, build_type, config):
         models = {name for name in assets if name.startswith(MODEL_PREFIX)}
         if models != set(config['ocr_models']) or any(members[name].file_size == 0 for name in models):
             raise ValueError('APK must contain the exact 25 nonempty bundled OCR model files')
-        expected_assets = {'assets/' + name for name in web}
+        expected_assets = {'assets/' + name for name in source}
         if assets - models - PROFILE_ASSETS != expected_assets:
-            raise ValueError('APK WebView asset set differs from source')
-        for name, path in web.items():
+            raise ValueError('APK controlled source asset set differs from source')
+        for name, path in source.items():
             if archive.read('assets/' + name) != path.read_bytes():
-                raise ValueError('APK WebView asset bytes differ from source')
+                raise ValueError('APK controlled source asset bytes differ from source')
         libraries = {'lib/' + abi + '/libmlkit_google_ocr_pipeline.so' for abi in config['ocr_abis']}
         if not libraries.issubset(members) or any(members[name].file_size == 0 for name in libraries):
             raise ValueError('APK lacks nonempty OCR native libraries for all four ABIs')
@@ -197,7 +212,7 @@ def verify_contents(apk, source_root, build_type, config):
             debug_markers = [identity.encode('ascii') for value in debug_identities for identity in (value, value.replace('.', '/'))]
             if build_type == 'release' and any(marker in contents for marker in debug_markers):
                 raise ValueError('release APK contains a debug application identity')
-    return len(web), len(models), len(libraries)
+    return len(source), len(models), len(libraries)
 
 
 def verify_apk(source_root, apk, variant, build_type, aapt, apksigner, java=None, config=None):
@@ -214,14 +229,15 @@ def verify_apk(source_root, apk, variant, build_type, aapt, apksigner, java=None
         raise ValueError('release signing certificate does not match the historical variant certificate')
     if build_type == 'debug' and fingerprints[0] in historical:
         raise ValueError('debug APK must not use a production signing certificate')
-    web_count, model_count, abi_count = verify_contents(apk, source_root, build_type, config)
+    asset_count, model_count, abi_count = verify_contents(apk, source_root, build_type, config)
     return {'schema_version': 1, 'status': 'pass', 'variant': variant, 'build_type': build_type,
             'package_name': package, 'version': expected['version'], 'version_code': expected['version_code'],
             'apk_sha256': sha256_file(apk), 'certificate_sha256': fingerprints[0], 'source_commit': commit,
             'debuggable': debuggable, 'test_only': False, 'min_sdk': config['min_sdk'],
-            'permissions': actual_permissions, 'web_files_verified': web_count,
+            'permissions': actual_permissions, 'web_files_verified': source_assets(source_root)[1],
+            'asset_files_verified': asset_count,
             'ocr_models_verified': model_count, 'ocr_abis_verified': abi_count,
-            'scope': 'Manifest, signature, bundled OCR, exact WebView assets and known test/private markers; native byte reproducibility and device behavior are not asserted.'}
+            'scope': 'Manifest, signature, bundled OCR, exact web/android source assets and known test/private markers; native byte reproducibility and device behavior are not asserted.'}
 
 
 def main(argv=None):
