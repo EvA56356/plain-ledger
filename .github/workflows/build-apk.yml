@@ -1,0 +1,321 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: Style to build from its retained branch
+        type: choice
+        required: true
+        default: all
+        options: [all, green, paper, sky, shared]
+      build_type:
+        description: Release uses the historical signing keys; Debug uses an isolated package
+        type: choice
+        required: true
+        default: release
+        options: [release, debug]
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Validate dispatch and resolve branch commits
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      variants: ${{ steps.plan.outputs.variants }}
+      build_type: ${{ steps.plan.outputs.build_type }}
+    steps:
+      - name: Require main for a signed Release build
+        env:
+          BUILD_TYPE: ${{ inputs.build_type }}
+          DISPATCH_REF: ${{ github.ref }}
+        run: |
+          if [[ "$BUILD_TYPE" == release && "$DISPATCH_REF" != refs/heads/main ]]; then
+            echo 'Release builds must be dispatched from the main branch.' >&2
+            exit 1
+          fi
+      - name: Check out CI tools from the workflow commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Resolve every selected branch to one fixed commit
+        id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VARIANT: ${{ inputs.variant }}
+          BUILD_TYPE: ${{ inputs.build_type }}
+          REPOSITORY: ${{ github.repository }}
+          DISPATCH_REF: ${{ github.ref }}
+          DISPATCH_SHA: ${{ github.sha }}
+        run: >-
+          python control/ci/plan_builds.py --mode manual --variant "$VARIANT"
+          --build-type "$BUILD_TYPE" --repository "$REPOSITORY"
+          --ref "$DISPATCH_REF" --sha "$DISPATCH_SHA" --github-output "$GITHUB_OUTPUT"
+
+  release:
+    name: Release / ${{ matrix.variant }}
+    needs: plan
+    if: inputs.build_type == 'release' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment: android-signing
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Check out trusted CI tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          persist-credentials: false
+      - name: Check out the fixed source commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.sha }}
+          path: source
+          persist-credentials: false
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Check CI helpers
+        working-directory: control
+        run: python -m unittest discover -s ci -p 'test_*.py'
+      - name: Run checks before restoring the signing key
+        run: python control/ci/run_checks.py --source-root source
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      - name: Install the fixed Android build tools
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'platform-tools'
+      - name: Set up Gradle without a cache
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Restore the selected historical key in runner temporary storage
+        env:
+          LEDGER_KEY_BASE64: ${{ secrets[matrix.key_secret] }}
+        run: |
+          python - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+          encoded = os.environ.get('LEDGER_KEY_BASE64', '')
+          if not encoded:
+              raise SystemExit('The selected signing key secret is missing.')
+          destination = Path(os.environ['RUNNER_TEMP']) / 'ledger-release.keystore'
+          data = base64.b64decode(encoded, validate=True)
+          if not data:
+              raise SystemExit('The selected signing key is empty.')
+          descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+          with os.fdopen(descriptor, 'wb') as stream:
+              stream.write(data)
+          PY
+      - name: Build with the historical Release signature
+        env:
+          LEDGER_KEY: ${{ runner.temp }}/ledger-release.keystore
+          LEDGER_STORE_PASSWORD: ${{ secrets.LEDGER_STORE_PASSWORD }}
+          LEDGER_KEY_PASSWORD: ${{ secrets.LEDGER_KEY_PASSWORD }}
+          LEDGER_KEY_ALIAS: ${{ secrets.LEDGER_KEY_ALIAS }}
+        run: gradle -p source assembleRelease --no-daemon --console=plain
+      - name: Verify the historical signature and APK contents
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: >-
+          python control/ci/verify_apk.py --source-root source
+          --apk source/build/outputs/apk/release/PlainLedger-release.apk
+          --variant "$VARIANT" --build-type release
+          --aapt "$ANDROID_HOME/build-tools/35.0.0/aapt"
+          --apksigner "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          --output-json "$RUNNER_TEMP/verification.json"
+      - name: Package the APK and tracked source archive
+        env:
+          VARIANT: ${{ matrix.variant }}
+          SOURCE_SHA: ${{ matrix.sha }}
+        run: >-
+          python control/ci/package_artifacts.py variant --source-root source
+          --apk source/build/outputs/apk/release/PlainLedger-release.apk
+          --variant "$VARIANT" --build-type release --output-dir staging
+          --verification-json "$RUNNER_TEMP/verification.json" --commit "$SOURCE_SHA"
+      - name: Upload verified files for aggregation
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: staged-release-${{ matrix.variant }}
+          path: staging/
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload verification report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verification-release-${{ matrix.variant }}
+          path: ${{ runner.temp }}/verification.json
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 14
+      - name: Remove the historical key
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/ledger-release.keystore"
+
+  debug:
+    name: Debug / ${{ matrix.variant }}
+    needs: plan
+    if: inputs.build_type == 'debug'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Check out CI tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          persist-credentials: false
+      - name: Check out the fixed source commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.sha }}
+          path: source
+          persist-credentials: false
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Check CI helpers
+        working-directory: control
+        run: python -m unittest discover -s ci -p 'test_*.py'
+      - name: Run JavaScript, Python and pure Java checks
+        run: python control/ci/run_checks.py --source-root source
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      - name: Install the fixed Android build tools
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'platform-tools'
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Create a temporary development key
+        env:
+          LEDGER_STORE_PASSWORD: android
+          LEDGER_KEY_PASSWORD: android
+        run: |
+          umask 077
+          keytool -genkeypair -noprompt -keystore "$RUNNER_TEMP/ledger-development.keystore" \
+            -storepass:env LEDGER_STORE_PASSWORD -keypass:env LEDGER_KEY_PASSWORD \
+            -alias plainledger -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname 'CN=Plain Ledger CI Development'
+          ln -s "$RUNNER_TEMP/ledger-development.keystore" source/local-debug.keystore
+      - name: Build the isolated Debug APK
+        run: gradle -p source assembleDebug --no-daemon --console=plain
+      - name: Verify APK identity, source assets, models and ABIs
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: >-
+          python control/ci/verify_apk.py --source-root source
+          --apk source/build/outputs/apk/debug/PlainLedger-debug.apk
+          --variant "$VARIANT" --build-type debug
+          --aapt "$ANDROID_HOME/build-tools/35.0.0/aapt"
+          --apksigner "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          --output-json "$RUNNER_TEMP/verification.json"
+      - name: Package the APK and tracked source archive
+        env:
+          VARIANT: ${{ matrix.variant }}
+          SOURCE_SHA: ${{ matrix.sha }}
+        run: >-
+          python control/ci/package_artifacts.py variant --source-root source
+          --apk source/build/outputs/apk/debug/PlainLedger-debug.apk
+          --variant "$VARIANT" --build-type debug --output-dir staging
+          --verification-json "$RUNNER_TEMP/verification.json" --commit "$SOURCE_SHA"
+      - name: Upload verified files for aggregation
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: staged-debug-${{ matrix.variant }}
+          path: staging/
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload verification report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verification-debug-${{ matrix.variant }}
+          path: ${{ runner.temp }}/verification.json
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 14
+      - name: Remove temporary development signing material
+        if: always()
+        run: rm -f -- source/local-debug.keystore "$RUNNER_TEMP/ledger-development.keystore"
+
+  aggregate:
+    name: Assemble the downloadable APK and source bundle
+    needs: [plan, release, debug]
+    if: >-
+      ${{ always() && !cancelled() && needs.plan.result == 'success' &&
+      (needs.release.result == 'success' || needs.debug.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out CI tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Download only the verified build payloads
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: staged-${{ inputs.build_type }}-*
+          path: downloaded
+      - name: Require complete, matching versions and create SHA256SUMS
+        env:
+          VARIANTS: ${{ needs.plan.outputs.variants }}
+          BUILD_TYPE: ${{ needs.plan.outputs.build_type }}
+        run: >-
+          python control/ci/package_artifacts.py aggregate --input-dir downloaded
+          --output-dir bundle --variants "$VARIANTS" --build-type "$BUILD_TYPE"
+      - name: Upload the APK and source download bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apk-${{ inputs.build_type }}-${{ inputs.variant }}-${{ github.run_id }}
+          path: bundle/
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 14
