@@ -1,14 +1,30 @@
 """Run the project's existing portable tests before producing an APK."""
 import argparse
+import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 
 def run(command, root):
     print('Running ' + Path(command[0]).name + ' ' + str(command[1]), flush=True)
     subprocess.run([str(value) for value in command], cwd=root, check=True)
+
+
+def java_tests(root):
+    sources = sorted((root / 'test').rglob('*.java'))
+    main_classes = []
+    for source in sources:
+        content = source.read_text(encoding='utf-8')
+        if re.search(r'public\s+static\s+void\s+main\s*\(', content):
+            package = re.search(r'^\s*package\s+([\w.]+)\s*;', content, re.MULTILINE)
+            main_classes.append((package.group(1) + '.' if package else '') + source.stem)
+    if not sources or not main_classes:
+        raise ValueError('The source checkout must include executable Java test suites')
+    return sources, main_classes
 
 
 def main():
@@ -29,16 +45,14 @@ def main():
         run(['node', script], root)
     for script in python_tests:
         run([sys.executable, script], root)
-    output = root / 'build/ci-java'
-    output.mkdir(parents=True, exist_ok=True)
-    source = [root / name for name in (
-        'android/src/cn/plainledger/PaymentParser.java',
-        'android/src/cn/plainledger/PaymentScanSession.java',
-        'android/src/cn/plainledger/PaymentWindowOwnership.java',
-        'test/PaymentParserTest.java', 'test/PaymentScanSessionTest.java')]
-    run(['javac', '-encoding', 'UTF-8', '--release', '8', '-d', output, *source], root)
-    for main_class in ('PaymentParserTest', 'cn.plainledger.PaymentScanSessionTest'):
-        run(['java', '-cp', output, main_class], root)
+    sources, main_classes = java_tests(root)
+    sourcepath = os.pathsep.join(str(root / name) for name in ('android/src', 'test'))
+    with tempfile.TemporaryDirectory(prefix='plain-ledger-java-') as directory:
+        output = Path(directory)
+        run(['javac', '-encoding', 'UTF-8', '--release', '8', '-sourcepath', sourcepath,
+             '-d', output, *sources], root)
+        for main_class in main_classes:
+            run(['java', '-cp', output, main_class], root)
     print('Business, storage, theme and payment recognition tests passed.')
     return 0
 
