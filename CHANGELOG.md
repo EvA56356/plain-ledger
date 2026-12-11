@@ -4,6 +4,9 @@
 
 ## 未发布
 
+- 增加 GitHub Actions 云端构建：各分支的 Push / Pull Request 自动测试并生成隔离 Debug APK；可从 `main` 手动选择绿色、纸感、蓝色、协作或全部风格，生成 Release / Debug APK、对应源码和 SHA-256 清单。
+- 手动 Release 使用 GitHub 加密环境 Secrets 保存的历史发行签名，并检查签名、资源、内置 OCR 模型、ABI 和权限；增加独立的模拟器 instrumentation 入口与构建使用说明。云端产物保存在 Actions Artifacts，本次不更改应用版本或创建新 Release。
+
 ## 1.4.2 · 支付识别补扫与草稿恢复（测试版，2026-10-24）
 
 GitHub prerelease 测试版，版本码 `17`。真实手机支付、系统截图与厂商后台策略仍需验证，本版不标记为稳定版。
