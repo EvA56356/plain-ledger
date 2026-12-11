@@ -21,6 +21,21 @@
 
 `build.ps1` 的 `-KeyStore`、`-KeyAlias` 可覆盖路径及别名；口令仍从上述本地配置读取。升级验证必须比对历史 APK 的签名证书，不能因为构建成功就声称仍可覆盖安装。
 
+## GitHub Actions 云端构建
+
+仓库的 **Actions → Build APK → Run workflow** 可手动生成安装包。选择 `main`，在 `variant` 中选择 `all`（全部）、`green`（绿色）、`paper`（纸感）、`sky`（蓝色）或 `shared`（协作），在 `build_type` 中选择 `release` 或 `debug`；默认生成全部四种风格的 Release APK。构建从对应的 `main`、`ui/paper`、`ui/sky`、`feature/shared-ledger` 分支固定本次源码提交，报告记录具体提交 SHA。
+
+运行成功后，在该次运行页底部的 **Artifacts** 下载 `apk-{类型}-{风格或all}-{运行编号}`。压缩包包含所选风格的 APK、对应源码压缩包和 `SHA256SUMS-{版本号}.txt`（Debug 带 `-debug` 后缀）；`verification-{类型}-{风格}` 保存签名、包信息与源码一致性检查报告。安装前可核对 SHA-256。Artifacts 保存 14 天；日常安装入口仍见 [下载索引](DOWNLOADS.md)。
+
+- `release` 仅允许从 `main` 手动触发，使用对应风格的历史发行证书。包名与证书相同、版本码不低于已安装版本时才可覆盖安装；构建本身不提升版本号。
+- `debug` 使用 `.ocrtest` 包名后缀，与正式应用独立安装。云端使用临时开发密钥，不同运行生成的 Debug APK 可能无法互相覆盖；卸载测试包会删除其测试数据。
+- **CI** 在任意分支收到 Push 或 Pull Request 时自动运行当前提交的源码测试，构建隔离的 Debug APK，并提供 `ci-debug-{运行编号}` 下载；它不读取正式签名 Secrets。失败时先查看失败步骤和测试报告。
+- **Android instrumentation** 可单独手动选择风格及 API `32` 或 `35`，在模拟器执行 Android 测试，报告位于 `android-test-{风格}-api-{API级别}`。私有截图未提供时，相应测试会跳过；模拟器通过不能替代真实手机支付、系统截图或厂商后台策略验证。
+
+发行签名由仓库 **Settings → Environments → android-signing → Environment secrets** 管理，仅正式手动构建使用。需要四个密钥内容 Secret：`LEDGER_KEY_GREEN_BASE64`、`LEDGER_KEY_PAPER_BASE64`、`LEDGER_KEY_SKY_BASE64`、`LEDGER_KEY_SHARED_BASE64`，以及 `LEDGER_STORE_PASSWORD`、`LEDGER_KEY_PASSWORD`、`LEDGER_KEY_ALIAS`。密钥以 Base64 内容保存到 GitHub 加密 Secrets；Base64 本身不是加密。不得将实际值、密钥文件或个人配置提交到仓库，也不要在日志中打印。`android-signing` 环境应仅允许 `main` 部署；Release 会执行四个来源分支的构建代码，只应由信任并审查这些代码的维护者运行。
+
+云端检查包括 APK 包名与版本、历史签名连续性、四种 ABI 库、内置 OCR 模型、离线版的权限及随包页面与源码一致性。Artifacts 是本次构建产物；这些工作流不创建 GitHub Release、不修改下载索引、不自动向 MuMu 安装，也不发送发布通知。正式或测试发版仍须完成四风格功能同步、完整发布检查、MuMu 更新和发布通知。
+
 ## 业务与界面测试
 
 以下命令在仓库根目录运行。JDK、Node.js、Python 需已加入 `PATH`。

@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  debug:
+    name: Check current commit and build isolated Debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the exact event commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: source
+          persist-credentials: false
+      - name: Check out CI tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          persist-credentials: false
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Identify the current commit's style
+        id: plan
+        env:
+          REPOSITORY: ${{ github.repository }}
+          EVENT_REF: ${{ github.ref }}
+          EVENT_SHA: ${{ github.sha }}
+        run: >-
+          python control/ci/plan_builds.py --mode automatic --source-root source
+          --variant all --build-type debug --repository "$REPOSITORY"
+          --ref "$EVENT_REF" --sha "$EVENT_SHA" --github-output "$GITHUB_OUTPUT"
+      - name: Check CI helpers
+        working-directory: control
+        run: python -m unittest discover -s ci -p 'test_*.py'
+      - name: Run JavaScript, Python and pure Java checks
+        run: python control/ci/run_checks.py --source-root source
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      - name: Install the fixed Android build tools
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'platform-tools'
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Create a temporary development key
+        env:
+          LEDGER_STORE_PASSWORD: android
+          LEDGER_KEY_PASSWORD: android
+        run: |
+          umask 077
+          keytool -genkeypair -noprompt -keystore "$RUNNER_TEMP/ledger-development.keystore" \
+            -storepass:env LEDGER_STORE_PASSWORD -keypass:env LEDGER_KEY_PASSWORD \
+            -alias plainledger -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname 'CN=Plain Ledger CI Development'
+          ln -s "$RUNNER_TEMP/ledger-development.keystore" source/local-debug.keystore
+      - name: Build the isolated Debug APK
+        run: gradle -p source assembleDebug --no-daemon --console=plain
+      - name: Verify APK identity, source assets, models and ABIs
+        env:
+          VARIANT: ${{ steps.plan.outputs.variant }}
+        run: >-
+          python control/ci/verify_apk.py --source-root source
+          --apk source/build/outputs/apk/debug/PlainLedger-debug.apk
+          --variant "$VARIANT" --build-type debug
+          --aapt "$ANDROID_HOME/build-tools/35.0.0/aapt"
+          --apksigner "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          --output-json ci-artifacts/verification.json
+      - name: Collect the Debug APK beside its report
+        run: cp -- source/build/outputs/apk/debug/PlainLedger-debug.apk ci-artifacts/
+      - name: Upload Debug APK and verification report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-debug-${{ github.run_id }}
+          path: ci-artifacts/
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 14
+      - name: Remove temporary development signing material
+        if: always()
+        run: rm -f -- source/local-debug.keystore "$RUNNER_TEMP/ledger-development.keystore"
