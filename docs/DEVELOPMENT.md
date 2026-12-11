@@ -36,6 +36,8 @@
 
 云端检查包括 APK 包名与版本、历史签名连续性、四种 ABI 库、内置 OCR 模型、离线版的权限及随包页面与源码一致性。Artifacts 是本次构建产物；这些工作流不创建 GitHub Release、不修改下载索引、不自动向 MuMu 安装，也不发送发布通知。正式或测试发版仍须完成四风格功能同步、完整发布检查、MuMu 更新和发布通知。
 
+`python ci/run_checks.py --source-root .` 可在本地执行同一套业务检查；它自动编译 `test/` 下的纯 Java 测试与依赖，并运行其中的 `main` 入口，新测试无需维护固定文件列表。APK 校验逐字节核对 `web/` 和可选 `android/assets/` 中的资源，同名资源冲突会阻止产物上传。
+
 ## 业务与界面测试
 
 以下命令在仓库根目录运行。JDK、Node.js、Python 需已加入 `PATH`。

@@ -74,7 +74,7 @@ def archive_source(repo, commit):
                 raise ValueError('possible credential in committed source; content withheld')
             if PurePosixPath(name).suffix.lower() in IMAGE_SUFFIXES and hashlib.sha256(data).hexdigest() != PUBLIC_IMAGES.get(name):
                 raise ValueError('unapproved image in committed source; content withheld')
-            if name.startswith(('android/src/', 'web/')) and any(marker in data for marker in FORBIDDEN_MARKERS):
+            if name.startswith(('android/src/', 'android/assets/', 'web/')) and any(marker in data for marker in FORBIDDEN_MARKERS):
                 raise ValueError('production source contains a test fixture or hook')
             clean.writestr(info, data)
             included.add(name)
@@ -118,7 +118,7 @@ def prepare_variant(source_root, apk, variant, build_type, output_dir, verificat
     # Ignored build outputs and the temporary signing symlink are intentionally irrelevant.
     if git(source_root, 'diff', '--name-only', resolved, '--', 'android', 'web', 'build.gradle', 'settings.gradle', 'gradle.properties').strip():
         raise ValueError('production source changed after the fixed source commit')
-    if git(source_root, 'ls-files', '--others', '--', 'android/src', 'android/res', 'web', 'android/AndroidManifest.xml', 'build.gradle', 'settings.gradle', 'gradle.properties').strip():
+    if git(source_root, 'ls-files', '--others', '--', 'android/src', 'android/res', 'android/assets', 'web', 'android/AndroidManifest.xml', 'build.gradle', 'settings.gradle', 'gradle.properties').strip():
         raise ValueError('uncommitted production files cannot be included in an artifact')
     committed_manifest = ET.fromstring(git(source_root, 'show', resolved + ':android/AndroidManifest.xml'))
     if (committed_manifest.get('package'), committed_manifest.get(ANDROID + 'versionName'), committed_manifest.get(ANDROID + 'versionCode')) != (expected['package_name'], expected['version'], str(expected['version_code'])):

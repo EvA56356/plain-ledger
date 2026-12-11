@@ -61,6 +61,54 @@ class ApkTests(unittest.TestCase):
     def test_exact_25_models_four_abis_and_web_bytes(self):
         self.assertEqual((1, 25, 4), self.verify_contents())
 
+    def test_optional_android_assets_require_exact_bytes_and_members(self):
+        rule = self.root / 'android/assets/auto_bill_rules.json'
+        rule.parent.mkdir(parents=True)
+        rule.write_bytes(b'{"version":1,"rules":[]}')
+        files = apk_members()
+        files['assets/auto_bill_rules.json'] = rule.read_bytes()
+        self.assertEqual((2, 25, 4), self.verify_contents(files))
+        files['assets/auto_bill_rules.json'] = b'{"version":2}'
+        with self.assertRaisesRegex(ValueError, 'asset bytes'):
+            self.verify_contents(files)
+        del files['assets/auto_bill_rules.json']
+        with self.assertRaisesRegex(ValueError, 'asset set'):
+            self.verify_contents(files)
+
+    def test_controlled_asset_filename_collision_rejected_even_if_identical(self):
+        other = self.root / 'android/assets/app.js'
+        other.parent.mkdir(parents=True)
+        other.write_bytes((self.root / 'web/app.js').read_bytes())
+        with self.assertRaisesRegex(ValueError, 'filenames conflict'):
+            self.verify_contents()
+
+    def test_optional_assets_do_not_relax_private_fixture_or_hook_checks(self):
+        root = self.root / 'android/assets'
+        root.mkdir(parents=True)
+        rule = root / 'auto_bill_rules.json'
+        rule.write_bytes(b'__fixture')
+        files = apk_members()
+        files['assets/auto_bill_rules.json'] = rule.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'production source'):
+            self.verify_contents(files)
+        rule.unlink()
+        for name in ('fixtures/example.txt', 'privateimages/screenshot.png', 'user.db'):
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'sensitive')
+            files = apk_members()
+            files['assets/' + name] = path.read_bytes()
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'private/test'):
+                self.verify_contents(files)
+            path.unlink()
+
+    def test_optional_assets_cannot_override_generated_ocr_or_profiles(self):
+        reserved = self.root / 'android/assets/dexopt/baseline.prof'
+        reserved.parent.mkdir(parents=True)
+        reserved.write_bytes(b'replacement')
+        with self.assertRaisesRegex(ValueError, 'overlap generated'):
+            self.verify_contents()
+
     def test_missing_empty_and_extra_model_rejected(self):
         for mode in ('missing', 'empty', 'extra'):
             files = apk_members()
@@ -251,13 +299,15 @@ class PackagingTests(unittest.TestCase):
         report_path = source / 'verification.json'
         report_path.write_text(json.dumps(report), encoding='utf-8')
         dirty = [False]
+        untracked = [False]
         def git_result(_repo, *args):
             if args[0] == 'rev-parse':
                 return COMMIT.encode() + b'\n'
             if args[0] == 'diff':
                 return b'web/app.js' if dirty[0] else b''
             if args[0] == 'ls-files':
-                return b''
+                self.assertIn('android/assets', args)
+                return b'android/assets/auto_bill_rules.json' if untracked[0] else b''
             if args[0] == 'show':
                 return manifest_text().encode()
             self.fail('unexpected Git invocation')
@@ -272,6 +322,10 @@ class PackagingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'production source changed'):
             package.prepare_variant(source, apk, 'green', 'release', self.root / 'dirty', report_path)
         dirty[0] = False
+        untracked[0] = True
+        with self.assertRaisesRegex(ValueError, 'uncommitted production files'):
+            package.prepare_variant(source, apk, 'green', 'release', self.root / 'untracked-assets', report_path)
+        untracked[0] = False
         report['source_commit'] = 'c' * 40
         report_path.write_text(json.dumps(report), encoding='utf-8')
         with self.assertRaisesRegex(ValueError, 'fixed checked-out HEAD'):
@@ -298,6 +352,20 @@ class PackagingTests(unittest.TestCase):
             self.assertEqual(COMMIT.encode(), archive.comment)
         self.assertEqual(6, report['excluded_files'])
         git.assert_called_once_with(self.root, 'archive', '--format=zip', COMMIT)
+
+    @patch.object(package, 'git')
+    def test_source_archive_keeps_rules_and_rejects_rule_fixture_hooks(self, git):
+        files = {'README.md': b'readme', 'CHANGELOG.md': b'log', 'build.gradle': b'build',
+                 'android/AndroidManifest.xml': manifest_text().encode(), 'web/app.js': b'app',
+                 'android/assets/auto_bill_rules.json': b'{"rules":[]}'}
+        git.return_value = zip_bytes(files)
+        value, _report = package.archive_source(self.root, COMMIT)
+        with zipfile.ZipFile(io.BytesIO(value)) as archive:
+            self.assertEqual(files['android/assets/auto_bill_rules.json'], archive.read('android/assets/auto_bill_rules.json'))
+        files['android/assets/auto_bill_rules.json'] = b'__fixture'
+        git.return_value = zip_bytes(files)
+        with self.assertRaisesRegex(ValueError, 'production source'):
+            package.archive_source(self.root, COMMIT)
 
     @patch.object(package, 'git')
     def test_committed_credential_or_unapproved_image_rejected(self, git):
